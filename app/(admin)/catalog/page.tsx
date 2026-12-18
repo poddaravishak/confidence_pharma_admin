@@ -1,5 +1,6 @@
 "use client";
 
+import { FormSelect } from "@/components/ui/select";
 import React, { useMemo, useState } from "react";
 import Link from "next/link";
 import {
@@ -278,34 +279,34 @@ export default function CatalogPage() {
             </div>
           </div>
           <div className="grid grid-cols-2 gap-2 md:grid-cols-3 xl:grid-cols-5">
-            <select aria-label="Category" value={category} onChange={(e) => setCategory(e.target.value)} className={inputClass}>
+            <FormSelect aria-label="Category" value={category} onChange={(e) => setCategory(e.target.value)} className={inputClass}>
               <option value="ALL">All categories</option>
               {[...categories].sort((a, b) => a.displayOrder - b.displayOrder).map((c) => (
                 <option key={c.id} value={c.nameEn}>
                   {c.nameEn}
                 </option>
               ))}
-            </select>
-            <select aria-label="Brand" value={brand} onChange={(e) => setBrand(e.target.value)} className={inputClass}>
+            </FormSelect>
+            <FormSelect aria-label="Brand" value={brand} onChange={(e) => setBrand(e.target.value)} className={inputClass}>
               <option value="ALL">All brands</option>
               {brands.map((b) => (
                 <option key={b.id} value={b.name}>
                   {b.name}
                 </option>
               ))}
-            </select>
-            <select aria-label="Status" value={status} onChange={(e) => setStatus(e.target.value as typeof status)} className={inputClass}>
+            </FormSelect>
+            <FormSelect aria-label="Status" value={status} onChange={(e) => setStatus(e.target.value as typeof status)} className={inputClass}>
               <option value="ALL">Any status</option>
               <option value="ACTIVE">Active</option>
               <option value="DRAFT">Draft</option>
               <option value="INACTIVE">Inactive</option>
-            </select>
-            <select aria-label="Prescription" value={rx} onChange={(e) => setRx(e.target.value as typeof rx)} className={inputClass}>
+            </FormSelect>
+            <FormSelect aria-label="Prescription" value={rx} onChange={(e) => setRx(e.target.value as typeof rx)} className={inputClass}>
               <option value="ALL">Rx and OTC</option>
               <option value="RX">Rx only</option>
               <option value="OTC">OTC only</option>
-            </select>
-            <select
+            </FormSelect>
+            <FormSelect
               aria-label="Stock status"
               value={stockFilter}
               onChange={(e) => setStockFilter(e.target.value as typeof stockFilter)}
@@ -317,7 +318,7 @@ export default function CatalogPage() {
                   {STOCK_STATUS_META[s].label}
                 </option>
               ))}
-            </select>
+            </FormSelect>
           </div>
           <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
             <span className="tabular-nums text-apptext-secondary">

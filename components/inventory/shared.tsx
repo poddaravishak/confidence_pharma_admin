@@ -1,5 +1,6 @@
 "use client";
 
+import { FormSelect } from "@/components/ui/select";
 import React from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
@@ -96,7 +97,7 @@ export function WarehouseSwitcher() {
     <label className="flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm shadow-sm">
       <WarehouseIcon className="size-4 text-brand-blue" aria-hidden />
       <span className="sr-only">Warehouse</span>
-      <select
+      <FormSelect
         value={warehouseFilter}
         onChange={(e) => setWarehouseFilter(e.target.value)}
         className="bg-transparent pr-1 font-medium text-apptext-primary focus:outline-none"
@@ -107,7 +108,7 @@ export function WarehouseSwitcher() {
             {w.name}
           </option>
         ))}
-      </select>
+      </FormSelect>
     </label>
   );
 }

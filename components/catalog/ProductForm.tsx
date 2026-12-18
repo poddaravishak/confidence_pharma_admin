@@ -1,5 +1,6 @@
 "use client";
 
+import { FormSelect } from "@/components/ui/select";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -646,7 +647,7 @@ function BasicSection({
           </Field>
           <Field label={req("Dosage form")} error={errorFor("dosageForm")}>
             {(id) => (
-              <select
+              <FormSelect
                 id={id}
                 value={draft.dosageForm}
                 onChange={(e) => {
@@ -661,13 +662,13 @@ function BasicSection({
                     {d.name}
                   </option>
                 ))}
-              </select>
+              </FormSelect>
             )}
           </Field>
         </div>
         <Field label={req("Brand / manufacturer")} error={errorFor("brand")}>
           {(id) => (
-            <select
+            <FormSelect
               id={id}
               value={draft.brand}
               onChange={(e) => {
@@ -682,13 +683,13 @@ function BasicSection({
                   {b.name} ({b.countryOfOrigin})
                 </option>
               ))}
-            </select>
+            </FormSelect>
           )}
         </Field>
         <div className="grid grid-cols-2 gap-3">
           <Field label={req("Category")} error={errorFor("category")}>
             {(id) => (
-              <select
+              <FormSelect
                 id={id}
                 value={draft.category}
                 onChange={(e) => set({ category: e.target.value, subcategory: "" })}
@@ -700,12 +701,12 @@ function BasicSection({
                     {c.nameEn}
                   </option>
                 ))}
-              </select>
+              </FormSelect>
             )}
           </Field>
           <Field label="Subcategory">
             {(id) => (
-              <select
+              <FormSelect
                 id={id}
                 value={draft.subcategory}
                 onChange={(e) => set({ subcategory: e.target.value })}
@@ -718,7 +719,7 @@ function BasicSection({
                     {s.nameEn}
                   </option>
                 ))}
-              </select>
+              </FormSelect>
             )}
           </Field>
         </div>
@@ -789,7 +790,7 @@ function BasicSection({
 
       <Field label={req("Storage condition")} error={errorFor("storageCondition")}>
         {(id) => (
-          <select
+          <FormSelect
             id={id}
             value={draft.storageCondition}
             onChange={(e) => set({ storageCondition: e.target.value })}
@@ -798,7 +799,7 @@ function BasicSection({
             {storageOptions.map((s) => (
               <option key={s}>{s}</option>
             ))}
-          </select>
+          </FormSelect>
         )}
       </Field>
       <SectionWarnings issues={full.warnings.filter((w) => w.section === "basic")} />
@@ -868,7 +869,7 @@ function PacksSection({ draft, set, x, errorFor, units }: SectionProps & { units
             <tr className={cn(draft.defaultPackKey === "base" && "bg-brand-light/30")}>
               <td className="px-3 py-2.5 text-xs font-medium text-slate-500">Base</td>
               <td className="px-3 py-2.5">
-                <select
+                <FormSelect
                   aria-label="Base unit"
                   value={draft.baseUnit}
                   onChange={(e) => set({ baseUnit: e.target.value })}
@@ -877,7 +878,7 @@ function PacksSection({ draft, set, x, errorFor, units }: SectionProps & { units
                   {baseUnits.map((u) => (
                     <option key={u.id}>{u.name}</option>
                   ))}
-                </select>
+                </FormSelect>
               </td>
               <td className="px-3 py-2.5 text-xs text-apptext-secondary">Smallest countable unit</td>
               <td className="px-3 py-2.5 text-right font-medium tabular-nums">1</td>
@@ -921,7 +922,7 @@ function PacksSection({ draft, set, x, errorFor, units }: SectionProps & { units
                 <tr key={p.key} className={cn(draft.defaultPackKey === p.key && "bg-brand-light/30")}>
                   <td className="px-3 py-2.5 text-xs font-medium text-slate-500">{i + 1}</td>
                   <td className="px-3 py-2.5">
-                    <select
+                    <FormSelect
                       aria-label={`Pack level ${i + 1} unit`}
                       value={p.name}
                       onChange={(e) => updatePack(p.key, { name: e.target.value })}
@@ -931,7 +932,7 @@ function PacksSection({ draft, set, x, errorFor, units }: SectionProps & { units
                       {packUnits.map((u) => (
                         <option key={u.id}>{u.name}</option>
                       ))}
-                    </select>
+                    </FormSelect>
                   </td>
                   <td className="px-3 py-2.5">
                     <div className="flex items-center gap-2">
@@ -1533,14 +1534,14 @@ function InventorySection({
         </Field>
         <Field label={req("Preferred supplier")} error={errorFor("supplierId")}>
           {(id) => (
-            <select id={id} value={draft.supplierId} onChange={(e) => set({ supplierId: e.target.value })} className={cn(inputClass, errorFor("supplierId") && errorRing)}>
+            <FormSelect id={id} value={draft.supplierId} onChange={(e) => set({ supplierId: e.target.value })} className={cn(inputClass, errorFor("supplierId") && errorRing)}>
               <option value="">Select supplier…</option>
               {suppliers.map((s) => (
                 <option key={s.id} value={s.id}>
                   {s.name}
                 </option>
               ))}
-            </select>
+            </FormSelect>
           )}
         </Field>
         <Field label={req("Lead time")} error={errorFor("leadTimeDays")} hint="Days from order to delivery.">
@@ -1548,7 +1549,7 @@ function InventorySection({
         </Field>
         <Field label={req("Default warehouse")} error={errorFor("defaultWarehouseId")}>
           {(id) => (
-            <select
+            <FormSelect
               id={id}
               value={draft.defaultWarehouseId}
               onChange={(e) => set({ defaultWarehouseId: e.target.value, openingWarehouseId: e.target.value })}
@@ -1560,7 +1561,7 @@ function InventorySection({
                   {w.hasColdRoom ? " (cold room)" : ""}
                 </option>
               ))}
-            </select>
+            </FormSelect>
           )}
         </Field>
         <Field label="Rack location" hint="Aisle-rack-shelf, e.g. A-01-02.">
@@ -1634,7 +1635,7 @@ function OpeningSection({
           <div className="grid gap-4 sm:grid-cols-2">
             <Field label={req("Warehouse")} error={errorFor("openingWarehouseId")}>
               {(id) => (
-                <select
+                <FormSelect
                   id={id}
                   value={draft.openingWarehouseId}
                   onChange={(e) => set({ openingWarehouseId: e.target.value })}
@@ -1646,7 +1647,7 @@ function OpeningSection({
                       {w.hasColdRoom ? " (cold room)" : ""}
                     </option>
                   ))}
-                </select>
+                </FormSelect>
               )}
             </Field>
             <Field label={req("Batch number")} error={errorFor("openingBatch")}>
@@ -1695,7 +1696,7 @@ function OpeningSection({
                   <div className="flex-1">
                     <NumberInput id={id} value={draft.openingQty} onChange={(v) => set({ openingQty: v })} invalid={!!errorFor("openingQty")} />
                   </div>
-                  <select
+                  <FormSelect
                     aria-label="Quantity unit"
                     value={x.openingLevel.key}
                     onChange={(e) => set({ openingLevelKey: e.target.value })}
@@ -1706,7 +1707,7 @@ function OpeningSection({
                         {plural(l.name, 2)}
                       </option>
                     ))}
-                  </select>
+                  </FormSelect>
                 </div>
               )}
             </Field>

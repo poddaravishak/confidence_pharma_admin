@@ -1,5 +1,6 @@
 "use client";
 
+import { FormSelect } from "@/components/ui/select";
 import React, { useMemo, useState } from "react";
 import Link from "next/link";
 import { Info, MapPin, Plus, ShieldAlert, Snowflake, Star, UserRound, Warehouse as WarehouseIcon } from "lucide-react";
@@ -327,13 +328,13 @@ function RackModal({
       <div className="grid gap-4 sm:grid-cols-2">
         <Field label="Warehouse" className="sm:col-span-2">
           {(id) => (
-            <select id={id} value={warehouseId} onChange={(e) => setWarehouseId(e.target.value)} className={inputClass}>
+            <FormSelect id={id} value={warehouseId} onChange={(e) => setWarehouseId(e.target.value)} className={inputClass}>
               {warehouses.map((w) => (
                 <option key={w.id} value={w.id}>
                   {w.name}
                 </option>
               ))}
-            </select>
+            </FormSelect>
           )}
         </Field>
         <Field label="Rack code" error={touched ? error ?? undefined : undefined}>
@@ -346,14 +347,14 @@ function RackModal({
         </Field>
         <Field label="Zone" className="sm:col-span-2">
           {(id) => (
-            <select id={id} value={zone} onChange={(e) => setZone(e.target.value as Zone)} className={inputClass}>
+            <FormSelect id={id} value={zone} onChange={(e) => setZone(e.target.value as Zone)} className={inputClass}>
               {(Object.keys(ZONE_META) as Zone[]).map((z) => (
                 <option key={z} value={z} disabled={z === "COLD" && !wh?.hasColdRoom}>
                   {ZONE_META[z].label}
                   {z === "COLD" && !wh?.hasColdRoom ? " (no cold room)" : ""}
                 </option>
               ))}
-            </select>
+            </FormSelect>
           )}
         </Field>
         <div className="sm:col-span-2">

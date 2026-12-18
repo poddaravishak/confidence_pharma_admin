@@ -1,5 +1,6 @@
 "use client";
 
+import { FormSelect } from "@/components/ui/select";
 import React, { useMemo, useState } from "react";
 import { AlertTriangle, ArrowRight, Camera, PackageCheck, Printer, ShieldAlert } from "lucide-react";
 import { CreditNote, ReturnReason, ReturnRecord } from "@/lib/types";
@@ -131,10 +132,10 @@ export function InspectionPanel({ ret, onDone }: { ret: ReturnRecord; onDone?: (
                 {d.damaged > 0 && (
                   <label className="block">
                     <span className="mb-1 block text-xs font-medium text-apptext-secondary">Condition</span>
-                    <select value={d.damageCondition} onChange={(e) => set(l.orderItemId, { damageCondition: e.target.value as "DAMAGED" | "EXPIRED" })} className={cn(inputClass, "py-1.5")}>
+                    <FormSelect value={d.damageCondition} onChange={(e) => set(l.orderItemId, { damageCondition: e.target.value as "DAMAGED" | "EXPIRED" })} className={cn(inputClass, "py-1.5")}>
                       <option value="DAMAGED">Damaged / broken seal</option>
                       <option value="EXPIRED">Expired / short expiry</option>
-                    </select>
+                    </FormSelect>
                   </label>
                 )}
               </div>
@@ -142,13 +143,13 @@ export function InspectionPanel({ ret, onDone }: { ret: ReturnRecord; onDone?: (
               {batches.length > 0 && (
                 <label className="mt-3 block">
                   <span className="mb-1 block text-xs font-medium text-apptext-secondary">Return to batch (check the number printed on the box)</span>
-                  <select value={d.batchId} onChange={(e) => set(l.orderItemId, { batchId: e.target.value })} className={cn(inputClass, "py-1.5 font-mono text-xs")}>
+                  <FormSelect value={d.batchId} onChange={(e) => set(l.orderItemId, { batchId: e.target.value })} className={cn(inputClass, "py-1.5 font-mono text-xs")}>
                     {batches.map((x) => (
                       <option key={x!.id} value={x!.id}>
                         {x!.batchNumber} · exp {formatDay(x!.expiryDate)} ({daysUntil(x!.expiryDate)} days) · {x!.location}
                       </option>
                     ))}
-                  </select>
+                  </FormSelect>
                 </label>
               )}
 
@@ -378,7 +379,7 @@ export function NewRmaModal({ onClose, onCreated }: { onClose: () => void; onCre
       <div className="space-y-4">
         <label className="block">
           <span className="mb-1 block text-sm font-medium text-apptext-primary">Delivered order</span>
-          <select
+          <FormSelect
             value={orderId}
             onChange={(e) => {
               setOrderId(e.target.value);
@@ -391,7 +392,7 @@ export function NewRmaModal({ onClose, onCreated }: { onClose: () => void; onCre
                 {o.orderNumber} · {o.customerName}
               </option>
             ))}
-          </select>
+          </FormSelect>
         </label>
         {outsideWindow && (
           <p className="flex items-start gap-2 rounded-lg bg-amber-50 p-3 text-sm text-amber-800">
@@ -414,13 +415,13 @@ export function NewRmaModal({ onClose, onCreated }: { onClose: () => void; onCre
                     <QtyStepper value={qty[l.id] ?? 0} max={max} onChange={(v) => setQty((q) => ({ ...q, [l.id]: v }))} label={`${l.productName} to return`} />
                   </div>
                   {(qty[l.id] ?? 0) > 0 && (
-                    <select value={reason[l.id] ?? "QUALITY_ISSUE"} onChange={(e) => setReason((r) => ({ ...r, [l.id]: e.target.value as ReturnReason }))} className={cn(inputClass, "py-1.5")} aria-label="Reason">
+                    <FormSelect value={reason[l.id] ?? "QUALITY_ISSUE"} onChange={(e) => setReason((r) => ({ ...r, [l.id]: e.target.value as ReturnReason }))} className={cn(inputClass, "py-1.5")} aria-label="Reason">
                       {(["QUALITY_ISSUE", "DAMAGED", "NEAR_EXPIRY", "WRONG_ITEM", "OVER_ORDERED", "OTHER"] as ReturnReason[]).map((r) => (
                         <option key={r} value={r}>
                           {RETURN_REASON_META[r].label}
                         </option>
                       ))}
-                    </select>
+                    </FormSelect>
                   )}
                 </li>
               );

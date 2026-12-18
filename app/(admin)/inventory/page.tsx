@@ -1,5 +1,6 @@
 "use client";
 
+import { FormSelect } from "@/components/ui/select";
 import React, { useMemo, useState } from "react";
 import Link from "next/link";
 import {
@@ -263,18 +264,18 @@ export default function InventoryOverviewPage() {
               placeholder="Search name, generic, brand or SKU"
               className="flex-1"
             />
-            <select aria-label="Category" value={category} onChange={(e) => setCategory(e.target.value)} className={cn(inputClass, "sm:w-44")}>
+            <FormSelect aria-label="Category" value={category} onChange={(e) => setCategory(e.target.value)} className={cn(inputClass, "sm:w-44")}>
               <option value="ALL">All categories</option>
               {categories.map((c) => (
                 <option key={c}>{c}</option>
               ))}
-            </select>
-            <select aria-label="Sort by" value={sort} onChange={(e) => setSort(e.target.value as Sort)} className={cn(inputClass, "sm:w-48")}>
+            </FormSelect>
+            <FormSelect aria-label="Sort by" value={sort} onChange={(e) => setSort(e.target.value as Sort)} className={cn(inputClass, "sm:w-48")}>
               <option value="name">Sort: Name</option>
               <option value="value">Sort: Stock value</option>
               <option value="cover">Sort: Days of cover (lowest)</option>
               <option value="expiry">Sort: Nearest expiry</option>
-            </select>
+            </FormSelect>
             {canReceive && (
               <button onClick={() => setReceiveFor("")} className={cn(btn.primary, "shrink-0")}>
                 <PackagePlus className="size-4" aria-hidden />

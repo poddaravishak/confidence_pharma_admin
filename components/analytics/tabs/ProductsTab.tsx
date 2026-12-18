@@ -1,5 +1,6 @@
 "use client";
 
+import { FormSelect } from "@/components/ui/select";
 import React, { useId, useMemo, useState } from "react";
 import { ProductTotal, bucketize, getSeries, productTotals } from "@/lib/db/analytics-data";
 import { trendWindow } from "@/components/dashboard/SalesTrend";
@@ -107,13 +108,13 @@ export function ProductsTab({ history, range, cmp, canExport, showFinance }: Tab
             <label htmlFor={selectId} className="sr-only">
               Product
             </label>
-            <select id={selectId} value={selected} onChange={(e) => setProductId(e.target.value)} className={cn(inputClass, "w-56 py-1.5")}>
+            <FormSelect id={selectId} value={selected} onChange={(e) => setProductId(e.target.value)} className={cn(inputClass, "w-56 py-1.5")}>
               {totals.map((p) => (
                 <option key={p.productId} value={p.productId}>
                   {names.product(p.productId)}
                 </option>
               ))}
-            </select>
+            </FormSelect>
             <GranularityPills value={gran.value} options={gran.options} onChange={gran.set} />
           </div>
         }

@@ -1,5 +1,6 @@
 "use client";
 
+import { FormSelect } from "@/components/ui/select";
 import React, { useMemo, useState } from "react";
 import Link from "next/link";
 import { LogOut, Monitor, ShieldAlert, ShieldCheck, Smartphone, Tablet } from "lucide-react";
@@ -78,7 +79,7 @@ export default function SecurityPage() {
           <div className="grid gap-4 sm:grid-cols-2">
             <Field label="Sign out after inactivity" hint="Applies to the admin panel. The rider app stays signed in for the whole shift.">
               {(id) => (
-                <select
+                <FormSelect
                   id={id}
                   value={s.sessionTimeoutMinutes}
                   onChange={(e) => set("sessionTimeoutMinutes", toNumber(e.target.value))}
@@ -90,7 +91,7 @@ export default function SecurityPage() {
                       {m < 60 ? `${m} minutes` : `${m / 60} hour${m === 60 ? "" : "s"}`}
                     </option>
                   ))}
-                </select>
+                </FormSelect>
               )}
             </Field>
             <Field label="Minimum password length">

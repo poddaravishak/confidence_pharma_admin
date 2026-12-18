@@ -1,5 +1,6 @@
 "use client";
 
+import { FormSelect } from "@/components/ui/select";
 import React, { useMemo, useState } from "react";
 import { Paperclip, Plus, Receipt, Users, Wallet } from "lucide-react";
 import { cn, formatCurrency } from "@/lib/utils";
@@ -239,11 +240,11 @@ function AddExpenseModal({ onClose, onSave }: { onClose: () => void; onSave: (e:
         </label>
         <label className="block">
           <span className="mb-1 block text-sm font-medium">Category</span>
-          <select value={category} onChange={(e) => setCategory(e.target.value as Category)} className={inputClass}>
+          <FormSelect value={category} onChange={(e) => setCategory(e.target.value as Category)} className={inputClass}>
             {CATEGORIES.map((c) => (
               <option key={c}>{c}</option>
             ))}
-          </select>
+          </FormSelect>
         </label>
         <label className="block sm:col-span-2">
           <span className="mb-1 block text-sm font-medium">Description</span>
@@ -255,11 +256,11 @@ function AddExpenseModal({ onClose, onSave }: { onClose: () => void; onSave: (e:
         </label>
         <label className="block">
           <span className="mb-1 block text-sm font-medium">Paid from</span>
-          <select value={paidFrom} onChange={(e) => setPaidFrom(e.target.value as Expense["paidFrom"])} className={inputClass}>
+          <FormSelect value={paidFrom} onChange={(e) => setPaidFrom(e.target.value as Expense["paidFrom"])} className={inputClass}>
             <option>Cash till</option>
             <option>DBBL bank</option>
             <option>bKash</option>
-          </select>
+          </FormSelect>
         </label>
         <button type="button" onClick={() => setAttachment((a) => !a)} className={cn(btn.secondary, "sm:col-span-2")}>
           <Paperclip className="size-4" aria-hidden /> {attachment ? "Receipt attached" : "Attach receipt"}

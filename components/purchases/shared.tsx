@@ -1,5 +1,6 @@
 "use client";
 
+import { FormSelect } from "@/components/ui/select";
 import React, { useMemo, useState } from "react";
 import { AlertTriangle, Clock, Wallet } from "lucide-react";
 import type { PurchaseOrder, SupplierPaymentMethod } from "@/lib/types";
@@ -265,7 +266,7 @@ export function RecordPaymentModal({
         <div className="grid gap-4 sm:grid-cols-2">
           <Field label="Supplier" error={touched ? errors.supplier : undefined}>
             {(id) => (
-              <select
+              <FormSelect
                 id={id}
                 value={supplierId}
                 disabled={!!fixedSupplierId || !!purchaseOrderId}
@@ -281,12 +282,12 @@ export function RecordPaymentModal({
                     {s.name}
                   </option>
                 ))}
-              </select>
+              </FormSelect>
             )}
           </Field>
           <Field label="Pay against">
             {(id) => (
-              <select
+              <FormSelect
                 id={id}
                 value={target}
                 onChange={(e) => {
@@ -302,7 +303,7 @@ export function RecordPaymentModal({
                     {po.id} · {t.due > 0 ? `due ${formatCurrency(t.due)}` : t.billed > 0 ? "settled" : "not delivered yet (advance)"}
                   </option>
                 ))}
-              </select>
+              </FormSelect>
             )}
           </Field>
         </div>
@@ -391,13 +392,13 @@ export function RecordPaymentModal({
         <div className="grid gap-4 sm:grid-cols-2">
           <Field label="Paid from">
             {(id) => (
-              <select id={id} value={accountId} onChange={(e) => setAccountId(e.target.value)} className={inputClass}>
+              <FormSelect id={id} value={accountId} onChange={(e) => setAccountId(e.target.value)} className={inputClass}>
                 {mockFinancialAccounts.map((a) => (
                   <option key={a.id} value={a.id}>
                     {a.accountName}
                   </option>
                 ))}
-              </select>
+              </FormSelect>
             )}
           </Field>
           <Field label={meta.refLabel} error={touched ? errors.reference : undefined} hint={meta.needsRef ? undefined : "Optional"}>

@@ -1,5 +1,6 @@
 "use client";
 
+import { FormSelect } from "@/components/ui/select";
 import React, { Suspense, useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -210,7 +211,7 @@ function OrdersList() {
               <label className="sr-only" htmlFor="order-payment">
                 Payment
               </label>
-              <select id="order-payment" className={cn(inputClass, "sm:w-44")} value={payment} onChange={(e) => setPayment(e.target.value as PaymentFilter)}>
+              <FormSelect id="order-payment" className={cn(inputClass, "sm:w-44")} value={payment} onChange={(e) => setPayment(e.target.value as PaymentFilter)}>
                 <option value="ALL">All payments</option>
                 <optgroup label="Payment status">
                   <option value="PENDING">Pending</option>
@@ -223,16 +224,16 @@ function OrdersList() {
                   <option value="M_MFS">bKash / Nagad</option>
                   <option value="M_CREDIT">Credit</option>
                 </optgroup>
-              </select>
+              </FormSelect>
               <label className="sr-only" htmlFor="order-date">
                 Date
               </label>
-              <select id="order-date" className={cn(inputClass, "sm:w-36")} value={date} onChange={(e) => setDate(e.target.value as DateFilter)}>
+              <FormSelect id="order-date" className={cn(inputClass, "sm:w-36")} value={date} onChange={(e) => setDate(e.target.value as DateFilter)}>
                 <option value="ALL">Any date</option>
                 <option value="TODAY">Today</option>
                 <option value="7D">Last 7 days</option>
                 <option value="MONTH">This month</option>
-              </select>
+              </FormSelect>
             </div>
           </div>
         </div>

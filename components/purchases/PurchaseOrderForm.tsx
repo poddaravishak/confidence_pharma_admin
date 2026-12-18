@@ -1,5 +1,6 @@
 "use client";
 
+import { FormSelect } from "@/components/ui/select";
 import React, { useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -132,7 +133,7 @@ export function PurchaseOrderForm({ existing, initialSupplierId }: { existing?: 
         <div className="grid gap-4 p-4 sm:grid-cols-2 sm:p-5 lg:grid-cols-3">
           <Field label="Supplier" error={touched ? headErrors.supplier : undefined}>
             {(id) => (
-              <select
+              <FormSelect
                 id={id}
                 value={supplierId}
                 onChange={(e) => {
@@ -148,18 +149,18 @@ export function PurchaseOrderForm({ existing, initialSupplierId }: { existing?: 
                     {s.name}
                   </option>
                 ))}
-              </select>
+              </FormSelect>
             )}
           </Field>
           <Field label="Deliver to">
             {(id) => (
-              <select id={id} value={warehouseId} onChange={(e) => setWarehouseId(e.target.value)} className={inputClass}>
+              <FormSelect id={id} value={warehouseId} onChange={(e) => setWarehouseId(e.target.value)} className={inputClass}>
                 {warehouses.map((w) => (
                   <option key={w.id} value={w.id}>
                     {w.name} ({w.code})
                   </option>
                 ))}
-              </select>
+              </FormSelect>
             )}
           </Field>
           <Field label="Supplier quotation / ref." hint="Optional">
@@ -207,7 +208,7 @@ export function PurchaseOrderForm({ existing, initialSupplierId }: { existing?: 
                 return (
                   <tr key={r.key} className="align-top">
                     <td className="px-4 py-3">
-                      <select
+                      <FormSelect
                         aria-label="Product"
                         value={r.itemId}
                         onChange={(e) => pickItem(r.key, e.target.value)}
@@ -230,7 +231,7 @@ export function PurchaseOrderForm({ existing, initialSupplierId }: { existing?: 
                             </option>
                           ))}
                         </optgroup>
-                      </select>
+                      </FormSelect>
                       {err("item") ? (
                         <p className="mt-1 text-xs text-rose-600">{err("item")}</p>
                       ) : item && s ? (

@@ -1,5 +1,6 @@
 "use client";
 
+import { FormSelect } from "@/components/ui/select";
 import React, { useMemo, useState } from "react";
 import { ArrowRight, PackageCheck, Plus, Snowflake, Trash2, Truck, Warehouse as WarehouseIcon, X } from "lucide-react";
 import { StockTransfer, TransferStatus } from "@/lib/types";
@@ -335,7 +336,7 @@ function NewTransferModal({ onClose }: { onClose: () => void }) {
         <div className="grid items-end gap-3 sm:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)]">
           <Field label="From">
             {(id) => (
-              <select
+              <FormSelect
                 id={id}
                 value={from}
                 onChange={(e) => {
@@ -349,20 +350,20 @@ function NewTransferModal({ onClose }: { onClose: () => void }) {
                     {w.name}
                   </option>
                 ))}
-              </select>
+              </FormSelect>
             )}
           </Field>
           <ArrowRight className="mb-2.5 hidden size-4 text-slate-400 sm:block" aria-hidden />
           <Field label="To" error={from === to ? "Choose a different warehouse" : undefined}>
             {(id) => (
-              <select id={id} value={to} onChange={(e) => setTo(e.target.value)} className={inputClass}>
+              <FormSelect id={id} value={to} onChange={(e) => setTo(e.target.value)} className={inputClass}>
                 {warehouses.map((w) => (
                   <option key={w.id} value={w.id}>
                     {w.name}
                     {w.hasColdRoom ? " (cold room)" : ""}
                   </option>
                 ))}
-              </select>
+              </FormSelect>
             )}
           </Field>
         </div>
@@ -376,7 +377,7 @@ function NewTransferModal({ onClose }: { onClose: () => void }) {
               return (
                 <div key={l.key} className="rounded-lg border border-slate-200 p-2.5">
                   <div className="flex gap-2">
-                    <select
+                    <FormSelect
                       aria-label="Batch"
                       value={l.batchId}
                       onChange={(e) => setLine(l.key, { batchId: e.target.value, qty: { qty: 0, levelId: "base" } })}
@@ -388,7 +389,7 @@ function NewTransferModal({ onClose }: { onClose: () => void }) {
                           {itemById[sb.itemId].name} · {sb.batchNumber} · {formatBase(sb.availableQuantity, itemById[sb.itemId])} avail.
                         </option>
                       ))}
-                    </select>
+                    </FormSelect>
                     <button
                       aria-label="Remove line"
                       disabled={lines.length === 1}

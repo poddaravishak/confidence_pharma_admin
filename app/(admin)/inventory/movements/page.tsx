@@ -1,5 +1,6 @@
 "use client";
 
+import { FormSelect } from "@/components/ui/select";
 import React, { Suspense, useMemo, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { ArrowDownLeft, ArrowUpRight, Download, Flame } from "lucide-react";
@@ -131,14 +132,14 @@ function MovementsView() {
           </div>
           <div className="flex flex-col gap-2 sm:flex-row">
             <SearchInput value={query} onChange={setQuery} placeholder="Search reference, batch, person or note" className="flex-1" />
-            <select aria-label="Product" value={itemId} onChange={(e) => setItemId(e.target.value)} className={cn(inputClass, "sm:w-64")}>
+            <FormSelect aria-label="Product" value={itemId} onChange={(e) => setItemId(e.target.value)} className={cn(inputClass, "sm:w-64")}>
               <option value="ALL">All products</option>
               {items.map((i) => (
                 <option key={i.id} value={i.id}>
                   {i.name}
                 </option>
               ))}
-            </select>
+            </FormSelect>
           </div>
         </div>
 

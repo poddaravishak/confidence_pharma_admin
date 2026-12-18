@@ -1,5 +1,6 @@
 "use client";
 
+import { FormSelect } from "@/components/ui/select";
 import React, { useState } from "react";
 import { Pencil, Plus, Trash2 } from "lucide-react";
 import { CatalogUnit, DosageForm, UnitKind } from "@/lib/db/catalog-data";
@@ -364,11 +365,11 @@ function DosageFormModal({
         </div>
         <Field label="Default base unit">
           {(id) => (
-            <select id={id} value={d.defaultBaseUnit} onChange={(e) => setD({ ...d, defaultBaseUnit: e.target.value })} className={inputClass}>
+            <FormSelect id={id} value={d.defaultBaseUnit} onChange={(e) => setD({ ...d, defaultBaseUnit: e.target.value })} className={inputClass}>
               {units.map((u) => (
                 <option key={u.id}>{u.name}</option>
               ))}
-            </select>
+            </FormSelect>
           )}
         </Field>
         <Switch checked={d.isActive} onChange={(v) => setD({ ...d, isActive: v })} label="Active" />

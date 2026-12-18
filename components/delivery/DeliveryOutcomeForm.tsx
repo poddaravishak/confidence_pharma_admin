@@ -1,5 +1,6 @@
 "use client";
 
+import { FormSelect } from "@/components/ui/select";
 import React, { useMemo, useState } from "react";
 import { AlertTriangle, Camera, CheckCircle2, PackageX, RotateCcw, ShieldCheck, XCircle } from "lucide-react";
 import { Order, PaymentChannel, ReturnReason, ReturnRecord } from "@/lib/types";
@@ -174,7 +175,7 @@ export function DeliveryOutcomeForm({
                       <PackageX className="size-4" aria-hidden />
                       <span className="tabular-nums">{returned}</span> coming back · {formatCurrency(returned * net)}
                     </p>
-                    <select
+                    <FormSelect
                       value={reasons[line.id]}
                       onChange={(e) => setReasons((r) => ({ ...r, [line.id]: e.target.value as ReturnReason }))}
                       aria-label={`Return reason for ${line.productName}`}
@@ -185,7 +186,7 @@ export function DeliveryOutcomeForm({
                           {RETURN_REASON_META[r].label}
                         </option>
                       ))}
-                    </select>
+                    </FormSelect>
                   </div>
                 )}
               </li>

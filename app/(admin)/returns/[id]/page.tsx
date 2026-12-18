@@ -1,5 +1,6 @@
 "use client";
 
+import { FormSelect } from "@/components/ui/select";
 import React, { use, useState } from "react";
 import Link from "next/link";
 import { ArrowLeft, Camera, Check, CheckCircle2, ClipboardCheck, FileText, History, PackageCheck, ThumbsDown, ThumbsUp, Truck, Undo2, User } from "lucide-react";
@@ -189,14 +190,14 @@ export default function ReturnDetailPage({ params }: { params: Promise<{ id: str
               {ret.status === "APPROVED" && (
                 <div className="flex flex-col gap-2 border-t border-slate-100 px-5 py-3 sm:flex-row sm:items-center">
                   <span className="text-sm text-apptext-secondary">Schedule pickup with</span>
-                  <select value={pickupRider} onChange={(e) => setPickupRider(e.target.value)} className={cn(inputClass, "py-1.5 sm:w-56")} aria-label="Pickup rider">
+                  <FormSelect value={pickupRider} onChange={(e) => setPickupRider(e.target.value)} className={cn(inputClass, "py-1.5 sm:w-56")} aria-label="Pickup rider">
                     <option value="">Choose rider…</option>
                     {riders.map((r) => (
                       <option key={r.id} value={r.id}>
                         {r.name}
                       </option>
                     ))}
-                  </select>
+                  </FormSelect>
                   <button onClick={() => markRmaPickedUp(ret.id, pickupRider)} disabled={!pickupRider || !can("returns", "edit")} className={btn.secondary}>
                     <Truck className="size-4" aria-hidden /> Mark picked up
                   </button>

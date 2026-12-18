@@ -5,6 +5,7 @@
  * Every component takes and returns quantities in BASE units unless noted,
  * so callers never do unit maths themselves.
  */
+import { FormSelect } from "@/components/ui/select";
 import React, { useId, useMemo, useState } from "react";
 import { ArrowRightLeft, Layers } from "lucide-react";
 import type { InventoryItem } from "@/lib/types";
@@ -47,7 +48,7 @@ export function UnitSelect({
 }) {
   const options = levels ?? unitLevels(item);
   return (
-    <select
+    <FormSelect
       aria-label={ariaLabel ?? `Unit for ${item.name}`}
       value={value}
       disabled={disabled || options.length <= 1}
@@ -59,7 +60,7 @@ export function UnitSelect({
           {l.isBase ? l.name : `${l.name} (×${l.factor.toLocaleString("en-US")})`}
         </option>
       ))}
-    </select>
+    </FormSelect>
   );
 }
 

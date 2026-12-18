@@ -1,5 +1,6 @@
 "use client";
 
+import { FormSelect } from "@/components/ui/select";
 import React, { useMemo, useState } from "react";
 import { AlertTriangle, Info, PackagePlus, Plus, Snowflake, Split, Trash2 } from "lucide-react";
 import { PurchaseOrder } from "@/lib/types";
@@ -274,25 +275,25 @@ export function ReceiveStockModal({
               po ? (
                 <input id={id} value={supplierById[po.supplierId]?.name ?? ""} disabled className={inputClass} />
               ) : (
-                <select id={id} value={supplierId} onChange={(e) => setSupplierId(e.target.value)} className={inputClass}>
+                <FormSelect id={id} value={supplierId} onChange={(e) => setSupplierId(e.target.value)} className={inputClass}>
                   {suppliers.map((s) => (
                     <option key={s.id} value={s.id}>
                       {s.name}
                     </option>
                   ))}
-                </select>
+                </FormSelect>
               )
             }
           </Field>
           <Field label="Warehouse">
             {(id) => (
-              <select id={id} value={warehouseId} onChange={(e) => setWarehouseId(e.target.value)} className={inputClass}>
+              <FormSelect id={id} value={warehouseId} onChange={(e) => setWarehouseId(e.target.value)} className={inputClass}>
                 {warehouses.map((w) => (
                   <option key={w.id} value={w.id}>
                     {w.name} ({w.code})
                   </option>
                 ))}
-              </select>
+              </FormSelect>
             )}
           </Field>
           <Field label="Supplier invoice / challan no." error={touched ? refError : undefined}>
@@ -379,7 +380,7 @@ export function ReceiveStockModal({
                   {!poLine && (
                     <Field label="Product" error={e("item") ?? e("cold")} className="sm:col-span-2">
                       {(id) => (
-                        <select
+                        <FormSelect
                           id={id}
                           value={l.itemId}
                           onChange={(ev) => {
@@ -398,7 +399,7 @@ export function ReceiveStockModal({
                               {i.name} — {i.sku}
                             </option>
                           ))}
-                        </select>
+                        </FormSelect>
                       )}
                     </Field>
                   )}

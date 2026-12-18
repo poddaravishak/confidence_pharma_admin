@@ -1,5 +1,6 @@
 "use client";
 
+import { FormSelect } from "@/components/ui/select";
 import React, { useMemo, useState } from "react";
 import {
   KeyRound,
@@ -178,14 +179,14 @@ export default function UsersPage() {
           />
           <div className="flex flex-col gap-2 sm:flex-row">
             <SearchInput value={query} onChange={setQuery} placeholder="Search name, email, phone or designation" className="flex-1" />
-            <select aria-label="Role" value={roleFilter} onChange={(e) => setRoleFilter(e.target.value)} className={cn(inputClass, "sm:w-56")}>
+            <FormSelect aria-label="Role" value={roleFilter} onChange={(e) => setRoleFilter(e.target.value)} className={cn(inputClass, "sm:w-56")}>
               <option value="ALL">All roles</option>
               {roles.map((r) => (
                 <option key={r.id} value={r.id}>
                   {r.name}
                 </option>
               ))}
-            </select>
+            </FormSelect>
           </div>
         </div>
 
@@ -439,31 +440,31 @@ function UserModal({ user, onClose }: { user: StaffUser | null; onClose: () => v
         </Field>
         <Field label="Role" error={err("roleId")} hint={isSelf ? "You can't change your own role." : role?.description}>
           {(id) => (
-            <select id={id} value={form.roleId} onChange={(e) => set("roleId", e.target.value)} disabled={isSelf} className={inputClass}>
+            <FormSelect id={id} value={form.roleId} onChange={(e) => set("roleId", e.target.value)} disabled={isSelf} className={inputClass}>
               {roles.map((r) => (
                 <option key={r.id} value={r.id}>
                   {r.name}
                 </option>
               ))}
-            </select>
+            </FormSelect>
           )}
         </Field>
         <Field label="Warehouse" hint="Limits stock views to one warehouse. Leave blank for all.">
           {(id) => (
-            <select id={id} value={form.warehouseId} onChange={(e) => set("warehouseId", e.target.value)} className={inputClass}>
+            <FormSelect id={id} value={form.warehouseId} onChange={(e) => set("warehouseId", e.target.value)} className={inputClass}>
               <option value="">All warehouses</option>
               {warehouses.map((w) => (
                 <option key={w.id} value={w.id}>
                   {w.name}
                 </option>
               ))}
-            </select>
+            </FormSelect>
           )}
         </Field>
         {isRiderRole && (
           <Field label="Rider profile" error={err("riderId")} hint="Connects this login to the rider's runs, cash and settlements." className="sm:col-span-2">
             {(id) => (
-              <select id={id} value={form.riderId} onChange={(e) => set("riderId", e.target.value)} className={inputClass}>
+              <FormSelect id={id} value={form.riderId} onChange={(e) => set("riderId", e.target.value)} className={inputClass}>
                 <option value="">Select a rider…</option>
                 {riders.map((r) => {
                   const taken = linkedRider(r.id);
@@ -474,7 +475,7 @@ function UserModal({ user, onClose }: { user: StaffUser | null; onClose: () => v
                     </option>
                   );
                 })}
-              </select>
+              </FormSelect>
             )}
           </Field>
         )}

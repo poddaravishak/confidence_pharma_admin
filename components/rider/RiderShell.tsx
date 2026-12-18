@@ -1,5 +1,6 @@
 "use client";
 
+import { FormSelect } from "@/components/ui/select";
 import React, { createContext, useContext, useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
@@ -66,7 +67,7 @@ export function RiderShell({ children }: { children: React.ReactNode }) {
                 <ArrowLeft className="size-3.5" aria-hidden /> Admin
               </Link>
               <span className="ml-auto text-white/60">Viewing as</span>
-              <select
+              <FormSelect
                 value={rider.id}
                 onChange={(e) => setViewAs(e.target.value)}
                 aria-label="Choose rider to preview"
@@ -77,7 +78,7 @@ export function RiderShell({ children }: { children: React.ReactNode }) {
                     {r.name}
                   </option>
                 ))}
-              </select>
+              </FormSelect>
             </div>
           )}
           <header className="sticky top-0 z-20 flex items-center gap-3 bg-brand-primary px-4 pb-4 pt-[max(1rem,env(safe-area-inset-top))] text-white">

@@ -1,5 +1,6 @@
 "use client";
 
+import { FormSelect } from "@/components/ui/select";
 import React, { useMemo, useState } from "react";
 import { AlertTriangle, ArrowRight, Minus, Plus, ShieldCheck } from "lucide-react";
 import { AdjustmentReason } from "@/lib/types";
@@ -113,7 +114,7 @@ export function AdjustStockModal({
         <div className="grid gap-4 sm:grid-cols-2">
           <Field label="Product" error={touched ? errors.item : undefined}>
             {(id) => (
-              <select
+              <FormSelect
                 id={id}
                 value={itemId}
                 onChange={(e) => {
@@ -129,7 +130,7 @@ export function AdjustStockModal({
                     {i.name}
                   </option>
                 ))}
-              </select>
+              </FormSelect>
             )}
           </Field>
           <Field
@@ -138,7 +139,7 @@ export function AdjustStockModal({
             hint={item ? "Earliest expiry first (FEFO)" : undefined}
           >
             {(id) => (
-              <select
+              <FormSelect
                 id={id}
                 value={batchId}
                 onChange={(e) => setBatchId(e.target.value)}
@@ -153,7 +154,7 @@ export function AdjustStockModal({
                     {daysUntil(b.expiryDate) < 0 ? " (expired)" : ""}
                   </option>
                 ))}
-              </select>
+              </FormSelect>
             )}
           </Field>
         </div>

@@ -1,5 +1,6 @@
 "use client";
 
+import { FormSelect } from "@/components/ui/select";
 import React, { useMemo, useState } from "react";
 import { CheckCircle2, ClipboardCheck, ClipboardList, Eye, EyeOff, Plus, Wand2 } from "lucide-react";
 import { InventoryItem, StockBatch, StockCount, StockCountLine } from "@/lib/types";
@@ -425,23 +426,23 @@ function NewCountModal({ onClose, onCreated }: { onClose: () => void; onCreated:
       <div className="space-y-4">
         <Field label="Warehouse">
           {(id) => (
-            <select id={id} value={warehouseId} onChange={(e) => setWarehouseId(e.target.value)} className={inputClass}>
+            <FormSelect id={id} value={warehouseId} onChange={(e) => setWarehouseId(e.target.value)} className={inputClass}>
               {warehouses.map((w) => (
                 <option key={w.id} value={w.id}>
                   {w.name}
                 </option>
               ))}
-            </select>
+            </FormSelect>
           )}
         </Field>
         <Field label="Category" hint={`${lineCount} batches will be included`}>
           {(id) => (
-            <select id={id} value={category} onChange={(e) => setCategory(e.target.value)} className={inputClass}>
+            <FormSelect id={id} value={category} onChange={(e) => setCategory(e.target.value)} className={inputClass}>
               <option value="ALL">All categories</option>
               {categories.map((c) => (
                 <option key={c}>{c}</option>
               ))}
-            </select>
+            </FormSelect>
           )}
         </Field>
         <Field label="Title (optional)">

@@ -1,5 +1,6 @@
 "use client";
 
+import { FormSelect } from "@/components/ui/select";
 import React, { Suspense, useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -168,14 +169,14 @@ function PurchaseOrdersView() {
           <FilterPills label="Filter purchase orders" value={filter} onChange={setFilter} options={filters} />
           <div className="flex flex-col gap-2 sm:flex-row">
             <SearchInput value={query} onChange={setQuery} placeholder="Search PO no., supplier, invoice no. or product" className="flex-1" />
-            <select aria-label="Supplier" value={supplier} onChange={(e) => setSupplier(e.target.value)} className={cn(inputClass, "sm:w-64")}>
+            <FormSelect aria-label="Supplier" value={supplier} onChange={(e) => setSupplier(e.target.value)} className={cn(inputClass, "sm:w-64")}>
               <option value="ALL">All suppliers</option>
               {suppliers.map((s) => (
                 <option key={s.id} value={s.id}>
                   {s.name}
                 </option>
               ))}
-            </select>
+            </FormSelect>
           </div>
         </div>
 

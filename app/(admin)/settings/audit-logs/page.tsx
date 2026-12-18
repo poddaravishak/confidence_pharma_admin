@@ -1,5 +1,6 @@
 "use client";
 
+import { FormSelect } from "@/components/ui/select";
 import React, { useMemo, useState } from "react";
 import { Download, ScrollText, ShieldCheck } from "lucide-react";
 import { AuditLogItem } from "@/lib/types";
@@ -97,7 +98,7 @@ export default function AuditLogsPage() {
             placeholder="Search action, details or person"
             className="flex-1"
           />
-          <select
+          <FormSelect
             aria-label="Module"
             value={module}
             onChange={(e) => {
@@ -112,7 +113,7 @@ export default function AuditLogsPage() {
                 {m.charAt(0) + m.slice(1).toLowerCase()}
               </option>
             ))}
-          </select>
+          </FormSelect>
         </div>
 
         {rows.length === 0 ? (

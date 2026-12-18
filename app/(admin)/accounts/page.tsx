@@ -1,5 +1,6 @@
 "use client";
 
+import { FormSelect } from "@/components/ui/select";
 import React, { useState } from "react";
 import { mockFinancialAccounts, mockOrders } from "@/lib/db/mock-data";
 import { FinancialAccount } from "@/lib/types";
@@ -250,7 +251,7 @@ export default function AccountsPage() {
             <form onSubmit={handleExecuteTransfer} className="space-y-4 text-xs">
               <div>
                 <label className="block font-bold text-apptext-primary mb-1">From Source Account:</label>
-                <select
+                <FormSelect
                   value={fromAccountId}
                   onChange={(e) => setFromAccountId(e.target.value)}
                   className="w-full rounded-xl border border-slate-200 p-2.5 text-xs text-apptext-primary"
@@ -260,12 +261,12 @@ export default function AccountsPage() {
                       {a.accountName} (Balance: {formatCurrency(a.currentBalance)})
                     </option>
                   ))}
-                </select>
+                </FormSelect>
               </div>
 
               <div>
                 <label className="block font-bold text-apptext-primary mb-1">To Destination Account:</label>
-                <select
+                <FormSelect
                   value={toAccountId}
                   onChange={(e) => setToAccountId(e.target.value)}
                   className="w-full rounded-xl border border-slate-200 p-2.5 text-xs text-apptext-primary"
@@ -275,7 +276,7 @@ export default function AccountsPage() {
                       {a.accountName} (Balance: {formatCurrency(a.currentBalance)})
                     </option>
                   ))}
-                </select>
+                </FormSelect>
               </div>
 
               <div>

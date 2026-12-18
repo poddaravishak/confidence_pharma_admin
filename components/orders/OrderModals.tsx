@@ -1,5 +1,6 @@
 "use client";
 
+import { FormSelect } from "@/components/ui/select";
 import React, { useMemo, useState } from "react";
 import Link from "next/link";
 import { Camera, CircleAlert, ShieldCheck, X } from "lucide-react";
@@ -57,11 +58,11 @@ export function CancelOrderModal({ order, onClose }: { order: Order; onClose: ()
       <div className="space-y-4">
         <Field label="Reason">
           {(id) => (
-            <select id={id} className={inputClass} value={preset} onChange={(e) => setPreset(e.target.value)}>
+            <FormSelect id={id} className={inputClass} value={preset} onChange={(e) => setPreset(e.target.value)}>
               {CANCEL_REASONS.map((r) => (
                 <option key={r}>{r}</option>
               ))}
-            </select>
+            </FormSelect>
           )}
         </Field>
         <Field label={needsNote ? "Explain the reason" : "Note (optional)"} error={needsNote && !valid && note ? "Write at least a few words." : undefined}>
@@ -247,13 +248,13 @@ export function RmaModal({
                       </Field>
                       <Field label="Reason" hint={RETURN_REASON_META[st.reason].hint}>
                         {(id) => (
-                          <select id={id} className={inputClass} value={st.reason} onChange={(e) => set(l.id, { reason: e.target.value as ReturnReason })}>
+                          <FormSelect id={id} className={inputClass} value={st.reason} onChange={(e) => set(l.id, { reason: e.target.value as ReturnReason })}>
                             {enabledReasons.map((x) => (
                               <option key={x} value={x}>
                                 {RETURN_REASON_META[x].label}
                               </option>
                             ))}
-                          </select>
+                          </FormSelect>
                         )}
                       </Field>
                     </div>

@@ -1,5 +1,6 @@
 "use client";
 
+import { FormSelect } from "@/components/ui/select";
 import React, { Suspense, useMemo, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { Check, Info, Plus, ShieldAlert, TrendingDown, TrendingUp, X } from "lucide-react";
@@ -99,7 +100,7 @@ function AdjustmentsView() {
           </div>
           <div className="flex flex-col gap-2 sm:flex-row">
             <SearchInput value={query} onChange={setQuery} placeholder="Search ID, product, batch, note or person" className="flex-1" />
-            <select
+            <FormSelect
               aria-label="Reason"
               value={reason}
               onChange={(e) => setReason(e.target.value as "ALL" | AdjustmentReason)}
@@ -111,7 +112,7 @@ function AdjustmentsView() {
                   {REASON_META[r].label}
                 </option>
               ))}
-            </select>
+            </FormSelect>
           </div>
           <p className="flex items-start gap-2 text-xs text-apptext-secondary">
             <Info className="mt-px size-3.5 shrink-0 text-brand-blue" aria-hidden />

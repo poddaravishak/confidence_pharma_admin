@@ -1,5 +1,6 @@
 "use client";
 
+import { FormSelect } from "@/components/ui/select";
 import React, { Suspense, useState } from "react";
 import Link from "next/link";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
@@ -193,14 +194,14 @@ function RoleForm({ initial, isNew, clonedFrom }: { initial: Role; isNew: boolea
             error={homeBlocked ? `This role can't open ${homeLabel}. Grant ${homeLabel} → View or pick another page.` : undefined}
           >
             {(id) => (
-              <select id={id} value={draft.homePath} onChange={(e) => set("homePath", e.target.value)} disabled={readOnly} className={inputClass}>
+              <FormSelect id={id} value={draft.homePath} onChange={(e) => set("homePath", e.target.value)} disabled={readOnly} className={inputClass}>
                 {HOME_PAGES.map((h) => (
                   <option key={h.path} value={h.path}>
                     {h.label}
                     {hasPermission(permissions, moduleForPath(h.path)) ? "" : " (no access)"}
                   </option>
                 ))}
-              </select>
+              </FormSelect>
             )}
           </Field>
           <Field label="Description" className="sm:col-span-2">
