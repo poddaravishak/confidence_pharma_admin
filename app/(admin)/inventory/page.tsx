@@ -10,6 +10,7 @@ import {
   CircleSlash,
   Clock,
   History,
+  PackagePlus,
   PackageX,
   Plus,
   ShieldAlert,
@@ -31,6 +32,7 @@ import { Badge, Card, EmptyState, FilterPills, SearchInput, StatCard, btn, input
 import { useInventory } from "@/components/inventory/InventoryProvider";
 import { useAppStore } from "@/lib/store/AppStore";
 import { AdjustStockModal } from "@/components/inventory/AdjustStockModal";
+import { ReceiveStockModal } from "@/components/inventory/ReceiveStockModal";
 import {
   ColdChainTag,
   ExpiryBadge,
@@ -53,6 +55,9 @@ export default function InventoryOverviewPage() {
   const [sort, setSort] = useState<Sort>("name");
   const [expanded, setExpanded] = useState<string | null>(null);
   const [adjustFor, setAdjustFor] = useState<{ itemId?: string; batchId?: string } | null>(null);
+  /** "" = receive without a preselected product */
+  const [receiveFor, setReceiveFor] = useState<string | null>(null);
+  const canReceive = can("inventory", "create");
 
   /* ---------- KPIs ---------- */
 
@@ -270,10 +275,16 @@ export default function InventoryOverviewPage() {
               <option value="cover">Sort: Days of cover (lowest)</option>
               <option value="expiry">Sort: Nearest expiry</option>
             </select>
+            {canReceive && (
+              <button onClick={() => setReceiveFor("")} className={cn(btn.primary, "shrink-0")}>
+                <PackagePlus className="size-4" aria-hidden />
+                Receive stock
+              </button>
+            )}
             {can("catalog", "create") && (
-              <Link href="/catalog/new" className={cn(btn.primary, "shrink-0")}>
+              <Link href="/catalog/new" className={cn(btn.secondary, "shrink-0")}>
                 <Plus className="size-4" aria-hidden />
-                Add product
+                New product
               </Link>
             )}
           </div>
@@ -386,10 +397,22 @@ export default function InventoryOverviewPage() {
                           <StockStatusBadge status={s.status} />
                         </td>
                         <td className="py-3 pl-3 pr-4 text-right align-top">
-                          <button onClick={() => setAdjustFor({ itemId: item.id })} className={btn.small}>
-                            <SlidersHorizontal className="size-3.5" aria-hidden />
-                            Adjust
-                          </button>
+                          <div className="flex justify-end gap-1.5">
+                            {canReceive && (
+                              <button
+                                onClick={() => setReceiveFor(item.id)}
+                                className={cn(btn.small, "border-emerald-200 text-emerald-700 hover:bg-emerald-50")}
+                                aria-label={`Receive stock for ${item.name}`}
+                              >
+                                <PackagePlus className="size-3.5" aria-hidden />
+                                Receive
+                              </button>
+                            )}
+                            <button onClick={() => setAdjustFor({ itemId: item.id })} className={btn.small}>
+                              <SlidersHorizontal className="size-3.5" aria-hidden />
+                              Adjust
+                            </button>
+                          </div>
                         </td>
                       </tr>
 
@@ -415,6 +438,14 @@ export default function InventoryOverviewPage() {
                                       <tr>
                                         <td colSpan={6} className="px-3 py-6 text-center text-sm text-apptext-secondary">
                                           No stock in this warehouse.
+                                          {canReceive && (
+                                            <button
+                                              onClick={() => setReceiveFor(item.id)}
+                                              className="ml-1.5 font-medium text-brand-blue hover:underline"
+                                            >
+                                              Receive stock
+                                            </button>
+                                          )}
                                         </td>
                                       </tr>
                                     )}
@@ -510,6 +541,10 @@ export default function InventoryOverviewPage() {
           initialBatchId={adjustFor.batchId}
           onClose={() => setAdjustFor(null)}
         />
+      )}
+
+      {receiveFor !== null && (
+        <ReceiveStockModal initialItemId={receiveFor || undefined} onClose={() => setReceiveFor(null)} />
       )}
     </>
   );

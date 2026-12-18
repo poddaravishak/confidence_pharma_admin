@@ -1,15 +1,15 @@
 "use client";
 
 import React, { useState } from "react";
-import { mockSuppliers } from "@/lib/db/mock-data";
+import { DEMO_TODAY } from "@/lib/db/inventory-data";
 import { InventoryItem } from "@/lib/types";
 import { cn, formatCurrency } from "@/lib/utils";
-import { formatBase } from "@/lib/inventory";
+import { daysUntil, formatBase } from "@/lib/inventory";
 import { conversionChain, defaultPurchaseLevel, findLevel, unitLevels } from "@/lib/units";
 import { inputClass } from "@/components/ui";
 import { useInventory } from "@/components/inventory/InventoryProvider";
 import { UnitQty, UnitQuantityInput, unitQtyToBase } from "@/components/units";
-import { Camera, CheckCircle2, Plus, Sparkles, Trash2, X } from "lucide-react";
+import { AlertTriangle, Camera, CheckCircle2, Plus, Sparkles, Trash2, X } from "lucide-react";
 
 /**
  * A purchase invoice line. Quantity is entered in the item's default purchase
@@ -21,6 +21,8 @@ interface PurchaseRow {
   batchNo: string;
   expiryDate: string;
   qty: UnitQty;
+  /** Rate per chosen unit; null = the unit's catalog cost. */
+  rate?: number | null;
   isOcr?: boolean;
 }
 
@@ -34,12 +36,14 @@ export default function PurchasesPage() {
   const [ocrScanning, setOcrScanning] = useState(false);
   const [ocrSuccess, setOcrSuccess] = useState(false);
   const [successBanner, setSuccessBanner] = useState<string | null>(null);
+  const [errors, setErrors] = useState<string[]>([]);
 
-  const [supplierId, setSupplierId] = useState(mockSuppliers[0].id);
+  const { items: catalog, itemById, suppliers, warehouses, receiveStock, batches } = useInventory();
+
+  const [supplierId, setSupplierId] = useState(suppliers[0].id);
+  const [warehouseId, setWarehouseId] = useState((warehouses.find((w) => w.isPrimary) ?? warehouses[0]).id);
   const [invoiceNo, setInvoiceNo] = useState("INV-2026-0041");
-  const [purchaseDate, setPurchaseDate] = useState("2026-11-03");
-
-  const { items: catalog, itemById } = useInventory();
+  const [purchaseDate, setPurchaseDate] = useState(DEMO_TODAY);
 
   const [items, setItems] = useState<PurchaseRow[]>(() => [
     {
@@ -60,7 +64,8 @@ export default function PurchasesPage() {
     const item = itemById[row.itemId];
     if (!item) return null;
     const level = findLevel(item, { id: row.qty.levelId }) ?? unitLevels(item)[0];
-    return { item, level, base: unitQtyToBase(item, row.qty), total: (row.qty.qty || 0) * level.cost };
+    const rate = row.rate ?? level.cost;
+    return { item, level, rate, base: unitQtyToBase(item, row.qty), total: (row.qty.qty || 0) * rate };
   };
 
   const simulateOCR = () => {
@@ -108,15 +113,61 @@ export default function PurchasesPage() {
   const grandTotal = lines.reduce((sum, l) => sum + (l?.total ?? 0), 0);
 
   const handleSavePurchase = () => {
-    // Stock is always received in base units.
+    const problems: string[] = [];
+    if (!invoiceNo.trim()) problems.push("Enter the invoice / challan number.");
+    items.forEach((row, idx) => {
+      const l = lines[idx];
+      const name = l?.item.name ?? `Line ${idx + 1}`;
+      if (!row.batchNo.trim()) problems.push(`${name}: batch number is missing.`);
+      if (!row.expiryDate) problems.push(`${name}: expiry date is missing.`);
+      else if (daysUntil(row.expiryDate) <= 0) problems.push(`${name}: batch is already expired.`);
+      else if (l) {
+        const clash = batches.find(
+          (b) =>
+            b.itemId === l.item.id &&
+            b.warehouseId === warehouseId &&
+            b.batchNumber.trim().toLowerCase() === row.batchNo.trim().toLowerCase() &&
+            b.expiryDate !== row.expiryDate
+        );
+        if (clash) problems.push(`${name}: batch ${clash.batchNumber} already exists with expiry ${clash.expiryDate}.`);
+      }
+      if (!l || l.base <= 0) problems.push(`${name}: quantity must be greater than 0.`);
+      const wh = warehouses.find((w) => w.id === warehouseId);
+      if (l?.item.isColdChain && wh && !wh.hasColdRoom) problems.push(`${name}: ${wh.name} has no cold room.`);
+    });
+    setErrors(problems);
+    if (problems.length) return;
+
+    // Stock is always received in base units; cost is stored per base unit.
+    const result = receiveStock({
+      warehouseId,
+      reference: invoiceNo.trim(),
+      supplierId,
+      note: `Purchase invoice dated ${purchaseDate}`,
+      lines: items.map((row, idx) => {
+        const l = lines[idx]!;
+        return {
+          itemId: l.item.id,
+          batchNumber: row.batchNo,
+          expiryDate: row.expiryDate,
+          quantity: l.base,
+          unitCost: l.level.factor > 0 ? l.rate / l.level.factor : 0,
+        };
+      }),
+    });
+    if (!result) return;
     const received = lines
       .filter((l): l is NonNullable<typeof l> => !!l && l.base > 0)
       .map((l) => `${l.item.name} +${formatBase(l.base, l.item)}`)
       .join(", ");
     setSuccessBanner(
-      `Purchase invoice ${invoiceNo} for ${formatCurrency(grandTotal)} saved! Warehouse stock incremented: ${received || "nothing"}.`
+      `Purchase invoice ${result.reference} for ${formatCurrency(result.value)} received into stock: ${received}.`
     );
-    setTimeout(() => setSuccessBanner(null), 6000);
+    // Start a fresh invoice so the same delivery can't be posted twice.
+    setOcrSuccess(false);
+    setInvoiceNo("");
+    setItems(() => [{ id: `fresh-${invoiceNo}-${result.reference}`, itemId: catalog[0].id, batchNo: "", expiryDate: "", qty: purchaseQty(catalog[0], 1) }]);
+    setTimeout(() => setSuccessBanner(null), 8000);
   };
 
   return (
@@ -155,6 +206,20 @@ export default function PurchasesPage() {
         </div>
       )}
 
+      {errors.length > 0 && (
+        <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-700">
+          <p className="mb-1 flex items-center gap-2 font-bold">
+            <AlertTriangle className="size-4" />
+            Fix these before saving — nothing was added to stock:
+          </p>
+          <ul className="list-disc space-y-0.5 pl-6">
+            {errors.map((e) => (
+              <li key={e}>{e}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+
       {/* OCR Scanner Feedback Card */}
       {ocrSuccess && (
         <div className="rounded-2xl border border-brand-blue/30 bg-brand-light/40 p-4">
@@ -186,7 +251,7 @@ export default function PurchasesPage() {
           New Purchase Invoice Header
         </h2>
 
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 text-xs">
           <div>
             <label className="block font-bold text-apptext-primary mb-1">Select Supplier Depot:</label>
             <select 
@@ -194,9 +259,24 @@ export default function PurchasesPage() {
               onChange={(e) => setSupplierId(e.target.value)}
               className="w-full rounded-xl border border-slate-200 p-2.5 text-apptext-primary"
             >
-              {mockSuppliers.map((s) => (
+              {suppliers.map((s) => (
                 <option key={s.id} value={s.id}>
                   {s.companyName} ({s.name})
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label className="block font-bold text-apptext-primary mb-1">Receive Into Warehouse:</label>
+            <select
+              value={warehouseId}
+              onChange={(e) => setWarehouseId(e.target.value)}
+              className="w-full rounded-xl border border-slate-200 p-2.5 text-apptext-primary"
+            >
+              {warehouses.map((w) => (
+                <option key={w.id} value={w.id}>
+                  {w.name} ({w.code})
                 </option>
               ))}
             </select>
@@ -261,7 +341,7 @@ export default function PurchasesPage() {
                         <select
                           aria-label="Product"
                           value={it.itemId}
-                          onChange={(e) => setRow(it.id, { itemId: e.target.value, qty: purchaseQty(itemById[e.target.value], 1) })}
+                          onChange={(e) => setRow(it.id, { itemId: e.target.value, qty: purchaseQty(itemById[e.target.value], 1), rate: null })}
                           className={cn(inputClass, "w-60 font-semibold")}
                         >
                           {catalog.map((c) => (
@@ -296,7 +376,7 @@ export default function PurchasesPage() {
                           <UnitQuantityInput
                             item={line.item}
                             value={it.qty}
-                            onChange={(qty) => setRow(it.id, { qty })}
+                            onChange={(qty) => setRow(it.id, { qty, rate: qty.levelId === it.qty.levelId ? it.rate : null })}
                             className="w-52"
                           />
                         )}
@@ -304,8 +384,16 @@ export default function PurchasesPage() {
                       <td className="p-3 font-mono tabular-nums">
                         {line && (
                           <>
-                            ৳{line.level.cost.toLocaleString("en-US", { maximumFractionDigits: 2 })}
-                            <span className="block font-sans text-[11px] text-apptext-secondary">
+                            <input
+                              type="number"
+                              min={0}
+                              step="0.01"
+                              aria-label="Rate"
+                              value={line.rate}
+                              onChange={(e) => setRow(it.id, { rate: Math.max(0, Number(e.target.value) || 0) })}
+                              className={cn(inputClass, "w-28 tabular-nums")}
+                            />
+                            <span className="mt-1 block font-sans text-[11px] text-apptext-secondary">
                               per {line.level.name.toLowerCase()}
                             </span>
                           </>
@@ -352,7 +440,7 @@ export default function PurchasesPage() {
             onClick={handleSavePurchase}
             className="rounded-xl bg-brand-primary px-5 py-2.5 text-xs font-bold text-white shadow-xs hover:bg-brand-hover transition"
           >
-            Save Purchase & Auto-Increment Warehouse Stock
+            Save Purchase & Add to Stock
           </button>
         </div>
       </div>

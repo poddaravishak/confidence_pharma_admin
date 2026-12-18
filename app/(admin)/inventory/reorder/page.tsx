@@ -3,13 +3,15 @@
 import React, { Suspense, useMemo, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { CheckCircle2, FileText, PackageCheck, Phone, Send, ShoppingBag } from "lucide-react";
-import { InventoryItem } from "@/lib/types";
+import { CheckCircle2, FileText, PackageCheck, PackagePlus, Phone, Send, ShoppingBag } from "lucide-react";
+import { InventoryItem, PurchaseOrderDraft } from "@/lib/types";
 import { formatBase, formatDateTime, formatPacks, plural, suggestedReorderPacks } from "@/lib/inventory";
 import { defaultPurchaseLevel, qtyText } from "@/lib/units";
 import { cn, formatCurrency } from "@/lib/utils";
 import { Badge, Card, CardHeader, EmptyState, btn } from "@/components/ui";
 import { useInventory } from "@/components/inventory/InventoryProvider";
+import { ReceiveStockModal } from "@/components/inventory/ReceiveStockModal";
+import { useAppStore } from "@/lib/store/AppStore";
 import { StockStatusBadge } from "@/components/inventory/shared";
 import { UnitQty, UnitQuantityInput, unitQtyToBase } from "@/components/units";
 
@@ -39,6 +41,8 @@ function ReorderView() {
   const { items, stockByItem, supplierById, itemById, purchaseOrders, createPurchaseOrders, markPurchaseOrderSent, notify } =
     useInventory();
 
+  const { can } = useAppStore();
+  const [receivePo, setReceivePo] = useState<PurchaseOrderDraft | null>(null);
   const [showAll, setShowAll] = useState(() => !!focusItem && stockByItem[focusItem]?.status === "IN_STOCK");
 
   const candidates = useMemo(
@@ -64,7 +68,7 @@ function ReorderView() {
 
   const onOrder = useMemo(() => {
     const map: Record<string, { packs: number; po: string }> = {};
-    for (const po of purchaseOrders)
+    for (const po of purchaseOrders.filter((p) => p.status !== "RECEIVED"))
       for (const l of po.lines) map[l.itemId] = { packs: (map[l.itemId]?.packs ?? 0) + l.packs, po: po.id };
     return map;
   }, [purchaseOrders]);
@@ -224,7 +228,7 @@ function ReorderView() {
       <Card className="overflow-hidden">
         <CardHeader
           title="Purchase orders from this screen"
-          description="Send to the supplier, then record the delivery in Purchase Entry to add stock."
+          description="Send to the supplier, then press Receive when the goods arrive to add them to stock."
           actions={
             <Link href="/purchases" className={btn.secondary}>
               <FileText className="size-4" aria-hidden />
@@ -245,8 +249,13 @@ function ReorderView() {
                   <div>
                     <div className="flex items-center gap-2">
                       <span className="font-mono text-sm font-semibold text-brand-primary">{po.id}</span>
-                      {po.status === "SENT" ? (
+                      {po.status === "RECEIVED" ? (
                         <Badge className="border-emerald-200 bg-emerald-50 text-emerald-700">
+                          <PackageCheck className="size-3" aria-hidden />
+                          Received{po.receivedRef ? ` · ${po.receivedRef}` : ""}
+                        </Badge>
+                      ) : po.status === "SENT" ? (
+                        <Badge className="border-blue-200 bg-blue-50 text-brand-primary">
                           <CheckCircle2 className="size-3" aria-hidden />
                           Sent
                         </Badge>
@@ -280,6 +289,15 @@ function ReorderView() {
                         Mark sent
                       </button>
                     )}
+                    {po.status === "SENT" && can("inventory", "create") && (
+                      <button
+                        className={cn(btn.small, "border-emerald-200 text-emerald-700 hover:bg-emerald-50")}
+                        onClick={() => setReceivePo(po)}
+                      >
+                        <PackagePlus className="size-3.5" aria-hidden />
+                        Receive
+                      </button>
+                    )}
                   </div>
                 </li>
               );
@@ -287,6 +305,8 @@ function ReorderView() {
           </ul>
         )}
       </Card>
+
+      {receivePo && <ReceiveStockModal purchaseOrder={receivePo} onClose={() => setReceivePo(null)} />}
     </>
   );
 }

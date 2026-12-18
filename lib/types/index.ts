@@ -521,7 +521,10 @@ export interface PurchaseOrderDraft {
    * conversion so receiving can post the exact base quantity.
    */
   lines: { itemId: string; packs: number; unitCost: number; unitName?: string; unitsPerPack?: number }[];
-  status: 'DRAFT' | 'SENT';
+  status: 'DRAFT' | 'SENT' | 'RECEIVED';
+  /** Goods receipt / supplier invoice the PO was received against. */
+  receivedRef?: string;
+  receivedAt?: string;
 }
 
 /* ------------------------------------------------------------------ */

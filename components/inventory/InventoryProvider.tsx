@@ -48,6 +48,60 @@ export interface OpeningStockInput {
 }
 export type WarehouseFilter = "ALL" | string;
 
+/** One received line of a goods receipt (supplier delivery / purchase invoice). */
+export interface ReceiveLineInput {
+  itemId: string;
+  batchNumber: string;
+  manufacturingDate?: string;
+  expiryDate: string;
+  location?: string;
+  /** Base units */
+  quantity: number;
+  /** Cost per base unit */
+  unitCost: number;
+}
+
+export interface ReceiveStockInput {
+  warehouseId: string;
+  /** Supplier invoice / challan number — stored on the batch and every ledger entry. */
+  reference: string;
+  supplierId?: string;
+  /** Purchase order being received (marked RECEIVED afterwards). */
+  purchaseOrderId?: string;
+  note?: string;
+  lines: ReceiveLineInput[];
+}
+
+export interface ReceiveStockResult {
+  reference: string;
+  lines: number;
+  /** Batches created vs. existing batches topped up */
+  created: number;
+  toppedUp: number;
+  value: number;
+}
+
+/**
+ * An existing batch a receipt line adds to: same product, batch number,
+ * warehouse and expiry, and not on hold (quarantined returns reuse the batch
+ * number but must never be mixed with fresh stock).
+ */
+export function findReceivingBatch(
+  batches: StockBatch[],
+  line: Pick<ReceiveLineInput, "itemId" | "batchNumber" | "expiryDate">,
+  warehouseId: string
+): StockBatch | undefined {
+  const no = line.batchNumber.trim().toLowerCase();
+  return batches.find(
+    (b) =>
+      b.itemId === line.itemId &&
+      b.warehouseId === warehouseId &&
+      b.batchNumber.trim().toLowerCase() === no &&
+      b.expiryDate === line.expiryDate &&
+      b.hold === "NONE"
+  );
+}
+
 interface InventoryContextValue {
   items: InventoryItem[];
   warehouses: Warehouse[];
@@ -88,6 +142,13 @@ interface InventoryContextValue {
 
   createPurchaseOrders: (lines: { itemId: string; packs: number }[]) => string[];
   markPurchaseOrderSent: (id: string) => void;
+
+  /**
+   * Goods receipt: put new stock of existing products into a warehouse.
+   * Each line becomes a new batch, or tops up the matching batch
+   * (same batch no. + expiry), and is logged as PURCHASE_IN.
+   */
+  receiveStock: (input: ReceiveStockInput) => ReceiveStockResult | null;
 
   /** Catalog → inventory: register a new product, optionally with an opening-stock batch. */
   addItem: (item: InventoryItem, opening?: OpeningStockInput) => void;
@@ -454,6 +515,100 @@ export function InventoryProvider({ children }: { children: React.ReactNode }) {
   const markPurchaseOrderSent = (id: string) =>
     setPurchaseOrders((prev) => prev.map((p) => (p.id === id ? { ...p, status: "SENT" } : p)));
 
+  /* ---------- goods receipt ---------- */
+
+  const receiveStock: InventoryContextValue["receiveStock"] = ({ warehouseId, reference, purchaseOrderId, note, lines }) => {
+    const valid = lines.filter((l) => itemById[l.itemId] && l.quantity > 0 && l.batchNumber.trim() && l.expiryDate);
+    if (valid.length === 0) return null;
+    const ref = reference.trim() || next("GRN-2611-");
+    const today = nowIso().slice(0, 10);
+
+    const created: StockBatch[] = [];
+    /** Existing batch id → { qty added, value added } */
+    const topUps: Record<string, { qty: number; value: number }> = {};
+    const moves: Omit<StockMovement, "id" | "date" | "performedBy">[] = [];
+    let value = 0;
+
+    for (const l of valid) {
+      const batchNumber = l.batchNumber.trim();
+      const existing = findReceivingBatch(batches, l, warehouseId);
+      // Two lines of the same new batch on one invoice go into one batch.
+      const sameReceipt = existing ? undefined : findReceivingBatch(created, l, warehouseId);
+      let batchId: string;
+      if (existing) {
+        const t = (topUps[existing.id] ||= { qty: 0, value: 0 });
+        t.qty += l.quantity;
+        t.value += l.quantity * l.unitCost;
+        batchId = existing.id;
+      } else if (sameReceipt) {
+        const total = sameReceipt.availableQuantity + l.quantity;
+        sameReceipt.unitCost = (sameReceipt.availableQuantity * sameReceipt.unitCost + l.quantity * l.unitCost) / total;
+        sameReceipt.availableQuantity = total;
+        sameReceipt.initialQuantity = total;
+        batchId = sameReceipt.id;
+      } else {
+        batchId = next("bt-");
+        created.push({
+          id: batchId,
+          itemId: l.itemId,
+          warehouseId,
+          batchNumber,
+          location: l.location?.trim() || "Receiving bay",
+          manufacturingDate: l.manufacturingDate || "",
+          expiryDate: l.expiryDate,
+          receivedDate: today,
+          initialQuantity: l.quantity,
+          availableQuantity: l.quantity,
+          unitCost: l.unitCost,
+          hold: "NONE",
+          purchaseRef: ref,
+        });
+      }
+      value += l.quantity * l.unitCost;
+      moves.push({
+        itemId: l.itemId,
+        batchId,
+        warehouseId,
+        type: "PURCHASE_IN",
+        quantity: l.quantity,
+        unitCost: l.unitCost,
+        reference: ref,
+        note,
+      });
+    }
+
+    setBatches((prev) => [
+      ...prev.map((b) => {
+        const t = topUps[b.id];
+        if (!t) return b;
+        const total = b.availableQuantity + t.qty;
+        // Weighted-average cost so stock value stays correct when the price changed.
+        const unitCost = total > 0 ? (b.availableQuantity * b.unitCost + t.value) / total : b.unitCost;
+        return {
+          ...b,
+          availableQuantity: total,
+          initialQuantity: b.initialQuantity + t.qty,
+          unitCost: Math.round(unitCost * 10000) / 10000,
+        };
+      }),
+      ...created.map((b) => ({ ...b, unitCost: Math.round(b.unitCost * 10000) / 10000 })),
+    ]);
+    moves.forEach((mv) => logMovement(mv));
+
+    if (purchaseOrderId)
+      setPurchaseOrders((prev) =>
+        prev.map((p) => (p.id === purchaseOrderId ? { ...p, status: "RECEIVED", receivedRef: ref, receivedAt: nowIso() } : p))
+      );
+
+    return {
+      reference: ref,
+      lines: valid.length,
+      created: created.length,
+      toppedUp: Object.keys(topUps).length,
+      value: Math.round(value * 100) / 100,
+    };
+  };
+
   /* ---------- catalog & order integration ---------- */
 
   const addItem: InventoryContextValue["addItem"] = (item, opening) => {
@@ -612,6 +767,7 @@ export function InventoryProvider({ children }: { children: React.ReactNode }) {
     cancelTransfer,
     createPurchaseOrders,
     markPurchaseOrderSent,
+    receiveStock,
     setActor,
     addItem,
     updateItem,
