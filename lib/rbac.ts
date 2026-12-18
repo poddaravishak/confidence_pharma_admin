@@ -28,7 +28,7 @@ export const PERMISSION_MODULES: {
   { id: "customers", label: "Customers & KYC", group: "Operations", description: "B2B accounts, KYC review, credit limits", actions: ["view", "create", "edit", "delete", "approve", "export"] },
   { id: "catalog", label: "Catalog & pricing", group: "Inventory", description: "Products, pack sizes, price tiers, master data", actions: ["view", "create", "edit", "delete", "export"] },
   { id: "inventory", label: "Inventory", group: "Inventory", description: "Batches, adjustments, counts, transfers", actions: ["view", "create", "edit", "approve", "export"] },
-  { id: "purchases", label: "Purchases", group: "Inventory", description: "Purchase entry and OCR", actions: ["view", "create", "edit", "delete", "approve"] },
+  { id: "purchases", label: "Purchases", group: "Inventory", description: "Purchase orders, goods receipts", actions: ["view", "create", "edit", "delete", "approve"] },
   { id: "suppliers", label: "Suppliers & payables", group: "Inventory", description: "Supplier accounts and payments", actions: ["view", "create", "edit", "delete", "export"] },
   { id: "accounts", label: "Accounts & P&L", group: "Finance", description: "Cash, bank, MFS, expenses, profit & loss", actions: ["view", "create", "edit", "approve", "export"] },
   { id: "analytics", label: "Analytics & reports", group: "Finance", description: "Sales, product, customer and delivery reports", actions: ["view", "export"] },

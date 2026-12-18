@@ -5,7 +5,6 @@
  */
 import {
   InventoryItem,
-  PurchaseOrderDraft,
   StockAdjustment,
   StockBatch,
   StockCount,
@@ -779,4 +778,3 @@ export const stockTransfers: StockTransfer[] = [
   },
 ];
 
-export const purchaseOrderDrafts: PurchaseOrderDraft[] = [];

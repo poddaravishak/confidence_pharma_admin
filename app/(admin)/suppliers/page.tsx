@@ -1,320 +1,293 @@
 "use client";
 
-import React, { useState } from "react";
-import { mockSuppliers, mockProducts } from "@/lib/db/mock-data";
-import { Supplier } from "@/lib/types";
-import { formatCurrency } from "@/lib/utils";
-import { 
-  Building2, 
-  FileSpreadsheet, 
-  Share2, 
-  Plus, 
-  Phone, 
-  MapPin, 
-  X, 
-  Printer, 
-  CheckCircle2 
-} from "lucide-react";
+import React, { useMemo, useState } from "react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { AlertTriangle, Building2, Plus, Truck, Wallet } from "lucide-react";
+import type { Supplier } from "@/lib/types";
+import { PURCHASE_TODAY, supplierSummary } from "@/lib/purchases";
+import { formatDay } from "@/lib/inventory";
+import { cn, formatCurrency } from "@/lib/utils";
+import { Card, EmptyState, Field, FilterPills, Modal, PageHeader, SearchInput, StatCard, btn, inputClass } from "@/components/ui";
+import { useInventory } from "@/components/inventory/InventoryProvider";
+import { usePurchases } from "@/components/purchases/PurchaseProvider";
+import { useAppStore } from "@/lib/store/AppStore";
+import { RecordPaymentModal } from "@/components/purchases/shared";
+
+type Filter = "ALL" | "DUE" | "OVERDUE" | "OPEN";
 
 export default function SuppliersPage() {
-  const [suppliers, setSuppliers] = useState<Supplier[]>(mockSuppliers);
-  const [showAddModal, setShowAddModal] = useState(false);
-  const [orderSheetSupplier, setOrderSheetSupplier] = useState<Supplier | null>(null);
-  const [successMessage, setSuccessMessage] = useState<string | null>(null);
+  const router = useRouter();
+  const { suppliers, notify } = useInventory();
+  const { purchaseOrders, payments } = usePurchases();
+  const { can } = useAppStore();
 
-  // New Supplier Form
-  const [companyName, setCompanyName] = useState("");
-  const [contactPerson, setContactPerson] = useState("");
-  const [phone, setPhone] = useState("");
-  const [address, setAddress] = useState("");
+  const [filter, setFilter] = useState<Filter>("ALL");
+  const [query, setQuery] = useState("");
+  const [adding, setAdding] = useState(false);
+  const [payFor, setPayFor] = useState<string | null>(null);
 
-  const lowStockItems = mockProducts.filter((p) => p.totalStockUnits <= p.reorderLevel);
+  const rows = useMemo(
+    () => suppliers.map((s) => ({ s, sum: supplierSummary(s, purchaseOrders, payments) })),
+    [suppliers, purchaseOrders, payments]
+  );
 
-  const handleCreateSupplier = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!companyName.trim() || !phone.trim()) return;
-
-    const newSup: Supplier = {
-      id: `sup-${Date.now().toString().slice(-4)}`,
-      name: `${companyName} Depot`,
-      companyName,
-      contactPerson,
-      phone,
-      address,
-      currentPayable: 0,
-      totalPurchased: 0,
+  const kpi = useMemo(() => {
+    const month = PURCHASE_TODAY.slice(0, 7);
+    return {
+      payable: rows.reduce((t, r) => t + Math.max(0, r.sum.balance), 0),
+      overdue: rows.reduce((t, r) => t + r.sum.overdue, 0),
+      overdueSuppliers: rows.filter((r) => r.sum.overdue > 0).length,
+      onOrder: rows.reduce((t, r) => t + r.sum.onOrder, 0),
+      paidThisMonth: payments.filter((p) => p.date.startsWith(month)).reduce((t, p) => t + p.amount, 0),
     };
+  }, [rows, payments]);
 
-    setSuppliers((prev) => [newSup, ...prev]);
-    setShowAddModal(false);
-    setSuccessMessage(`Supplier "${companyName}" added successfully!`);
-    setTimeout(() => setSuccessMessage(null), 4000);
+  const visible = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return rows
+      .filter(({ s, sum }) => {
+        if (filter === "DUE" && sum.balance <= 0) return false;
+        if (filter === "OVERDUE" && sum.overdue <= 0) return false;
+        if (filter === "OPEN" && sum.openOrders === 0) return false;
+        if (!q) return true;
+        return [s.name, s.companyName, s.contactPerson, s.phone].some((f) => f.toLowerCase().includes(q));
+      })
+      .sort((a, b) => b.sum.overdue - a.sum.overdue || b.sum.balance - a.sum.balance);
+  }, [rows, filter, query]);
 
-    setCompanyName("");
-    setContactPerson("");
-    setPhone("");
-    setAddress("");
+  return (
+    <div className="space-y-5">
+      <PageHeader
+        title="Suppliers & payables"
+        description="What you owe each supplier, which orders it is for, and what is overdue."
+        actions={
+          <>
+            {(can("suppliers", "create") || can("suppliers", "edit")) && (
+              <button className={btn.secondary} onClick={() => setPayFor("")}>
+                <Wallet className="size-4" aria-hidden />
+                Record payment
+              </button>
+            )}
+            {can("suppliers", "create") && (
+              <button className={btn.primary} onClick={() => setAdding(true)}>
+                <Plus className="size-4" aria-hidden />
+                Add supplier
+              </button>
+            )}
+          </>
+        }
+      />
+
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4 lg:gap-4">
+        <StatCard
+          label="Total payable"
+          value={formatCurrency(kpi.payable)}
+          hint="Owed to all suppliers"
+          icon={Wallet}
+          tone={kpi.payable ? "amber" : "slate"}
+          active={filter === "DUE"}
+          onClick={() => setFilter(filter === "DUE" ? "ALL" : "DUE")}
+        />
+        <StatCard
+          label="Overdue"
+          value={formatCurrency(kpi.overdue)}
+          hint={`${kpi.overdueSuppliers} ${kpi.overdueSuppliers === 1 ? "supplier" : "suppliers"} past payment terms`}
+          icon={AlertTriangle}
+          tone={kpi.overdue ? "rose" : "slate"}
+          active={filter === "OVERDUE"}
+          onClick={() => setFilter(filter === "OVERDUE" ? "ALL" : "OVERDUE")}
+        />
+        <StatCard
+          label="On order"
+          value={formatCurrency(kpi.onOrder)}
+          hint="Ordered, not delivered yet"
+          icon={Truck}
+          tone="blue"
+          active={filter === "OPEN"}
+          onClick={() => setFilter(filter === "OPEN" ? "ALL" : "OPEN")}
+        />
+        <StatCard label="Paid this month" value={formatCurrency(kpi.paidThisMonth)} icon={Building2} tone="slate" />
+      </div>
+
+      <Card className="overflow-hidden">
+        <div className="space-y-3 border-b border-slate-200 p-3 sm:p-4">
+          <FilterPills
+            label="Filter suppliers"
+            value={filter}
+            onChange={setFilter}
+            options={[
+              { id: "ALL", label: "All", count: rows.length },
+              { id: "DUE", label: "Has balance", count: rows.filter((r) => r.sum.balance > 0).length },
+              { id: "OVERDUE", label: "Overdue", count: rows.filter((r) => r.sum.overdue > 0).length },
+              { id: "OPEN", label: "Open orders", count: rows.filter((r) => r.sum.openOrders > 0).length },
+            ]}
+          />
+          <SearchInput value={query} onChange={setQuery} placeholder="Search supplier, company, contact or phone" />
+        </div>
+
+        {visible.length === 0 ? (
+          <EmptyState icon={Building2} title="No suppliers match" />
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[1000px] text-left text-sm">
+              <thead className="bg-surface text-xs font-medium text-apptext-secondary">
+                <tr>
+                  <th className="px-4 py-2.5">Supplier</th>
+                  <th className="px-3 py-2.5">Orders</th>
+                  <th className="px-3 py-2.5 text-right">On order</th>
+                  <th className="px-3 py-2.5 text-right">Billed</th>
+                  <th className="px-3 py-2.5 text-right">Paid</th>
+                  <th className="px-3 py-2.5 text-right">Balance due</th>
+                  <th className="px-4 py-2.5 text-right">
+                    <span className="sr-only">Actions</span>
+                  </th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {visible.map(({ s, sum }) => (
+                  <tr key={s.id} onClick={() => router.push(`/suppliers/${s.id}`)} className="cursor-pointer align-top transition hover:bg-surface/70">
+                    <td className="px-4 py-3">
+                      <Link href={`/suppliers/${s.id}`} onClick={(e) => e.stopPropagation()} className="font-semibold text-brand-primary hover:underline">
+                        {s.name}
+                      </Link>
+                      <p className="text-xs text-apptext-secondary">
+                        {s.contactPerson.split(" (")[0]} · <span className="font-mono">{s.phone}</span>
+                      </p>
+                    </td>
+                    <td className="px-3 py-3 text-xs text-apptext-secondary">
+                      <p>
+                        <span className="font-medium text-apptext-primary">{sum.openOrders}</span> open · {sum.orders} total
+                      </p>
+                      {sum.lastOrderDate && <p>Last {formatDay(sum.lastOrderDate)}</p>}
+                    </td>
+                    <td className="px-3 py-3 text-right tabular-nums text-apptext-secondary">{sum.onOrder > 0 ? formatCurrency(sum.onOrder) : "—"}</td>
+                    <td className="px-3 py-3 text-right tabular-nums">
+                      {formatCurrency(sum.billed)}
+                      {sum.opening > 0 && <p className="text-xs text-apptext-secondary">+ {formatCurrency(sum.opening)} previous</p>}
+                    </td>
+                    <td className="px-3 py-3 text-right tabular-nums text-emerald-700">{formatCurrency(sum.paid)}</td>
+                    <td className="px-3 py-3 text-right tabular-nums">
+                      <p className={cn("font-bold", sum.balance > 0 ? "text-rose-700" : sum.balance < 0 ? "text-violet-700" : "text-emerald-700")}>
+                        {sum.balance < 0 ? `Advance ${formatCurrency(-sum.balance)}` : formatCurrency(sum.balance)}
+                      </p>
+                      {sum.overdue > 0 && <p className="text-xs font-medium text-rose-700">{formatCurrency(sum.overdue)} overdue</p>}
+                    </td>
+                    <td className="px-4 py-3 text-right" onClick={(e) => e.stopPropagation()}>
+                      <div className="flex justify-end gap-1.5">
+                        {can("purchases", "create") && (
+                          <Link href={`/purchases/new?supplier=${s.id}`} className={btn.small}>
+                            <Plus className="size-3.5" aria-hidden />
+                            PO
+                          </Link>
+                        )}
+                        {(can("suppliers", "create") || can("suppliers", "edit")) && sum.balance > 0 && (
+                          <button className={btn.small} onClick={() => setPayFor(s.id)}>
+                            <Wallet className="size-3.5" aria-hidden />
+                            Pay
+                          </button>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Card>
+
+      {payFor !== null && <RecordPaymentModal supplierId={payFor || undefined} onClose={() => setPayFor(null)} />}
+      {adding && (
+        <AddSupplierModal
+          onClose={() => setAdding(false)}
+          onSaved={(s) => {
+            notify(`${s.name} added.`);
+            setAdding(false);
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+function AddSupplierModal({ onClose, onSaved }: { onClose: () => void; onSaved: (s: Supplier) => void }) {
+  const { suppliers, addSupplier } = useInventory();
+  const { logAudit } = useAppStore();
+  const [f, setF] = useState({ companyName: "", name: "", contactPerson: "", phone: "", email: "", address: "", creditDays: 30, opening: 0 });
+  const [touched, setTouched] = useState(false);
+  const set = (patch: Partial<typeof f>) => setF((p) => ({ ...p, ...patch }));
+
+  const errors = {
+    companyName: !f.companyName.trim() ? "Enter the company name" : suppliers.some((s) => s.companyName.toLowerCase() === f.companyName.trim().toLowerCase()) ? "This supplier already exists" : "",
+    phone: !/^\+?[0-9 -]{10,15}$/.test(f.phone.trim()) ? "Enter a valid phone number" : "",
+  };
+  const valid = Object.values(errors).every((e) => !e);
+
+  const save = () => {
+    setTouched(true);
+    if (!valid) return;
+    const n = suppliers.length + 1;
+    const s: Supplier = {
+      id: `sup-${String(n).padStart(2, "0")}-${f.phone.trim().slice(-4)}`,
+      companyName: f.companyName.trim(),
+      name: f.name.trim() || `${f.companyName.trim()} Depot`,
+      contactPerson: f.contactPerson.trim(),
+      phone: f.phone.trim(),
+      email: f.email.trim() || undefined,
+      address: f.address.trim(),
+      currentPayable: f.opening,
+      totalPurchased: 0,
+      creditDays: f.creditDays,
+    };
+    addSupplier(s);
+    logAudit("Supplier added", "Suppliers", s.name);
+    onSaved(s);
   };
 
   return (
-    <div className="space-y-6">
-      {/* Header */}
-      <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
-        <div>
-          <h1 className="text-xl font-bold tracking-tight text-brand-primary sm:text-2xl text-balance">
-            Supplier Management & Payables
-          </h1>
-          <p className="text-xs text-apptext-secondary text-pretty">
-            Pharmaceutical company depot profiles, payable balances, and automated re-order sheets (SRS §21 & §22)
-          </p>
-        </div>
-
-        <button
-          onClick={() => setShowAddModal(true)}
-          className="flex items-center gap-1.5 rounded-xl bg-brand-primary px-3.5 py-2 text-xs font-bold text-white shadow-xs hover:bg-brand-hover transition"
-        >
-          <Plus className="size-4 text-brand-light" />
-          <span>Add New Supplier</span>
-        </button>
-      </div>
-
-      {/* Success Notification */}
-      {successMessage && (
-        <div className="flex items-center justify-between rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-bold text-brand-green">
-          <div className="flex items-center gap-2">
-            <CheckCircle2 className="size-4 text-brand-green" />
-            <span>{successMessage}</span>
-          </div>
-          <button onClick={() => setSuccessMessage(null)} className="text-emerald-700 hover:text-emerald-900">
-            <X className="size-4" />
+    <Modal
+      title="Add supplier"
+      subtitle="A pharmaceutical company depot or distributor you buy from."
+      size="lg"
+      onClose={onClose}
+      footer={
+        <>
+          <button className={btn.secondary} onClick={onClose}>
+            Cancel
           </button>
-        </div>
-      )}
-
-      {/* Supplier Cards */}
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
-        {suppliers.map((sup) => (
-          <div
-            key={sup.id}
-            className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs space-y-4"
-          >
-            <div className="flex items-start justify-between">
-              <div className="flex items-start gap-3">
-                <div className="flex size-10 items-center justify-center rounded-xl bg-brand-light text-brand-primary">
-                  <Building2 className="size-5" />
-                </div>
-                <div>
-                  <h3 className="text-sm font-bold text-brand-primary">{sup.companyName}</h3>
-                  <p className="text-xs text-apptext-secondary">{sup.contactPerson}</p>
-                </div>
-              </div>
-            </div>
-
-            <div className="space-y-1 text-xs text-apptext-secondary">
-              <p className="flex items-center gap-1.5">
-                <Phone className="size-3.5 text-brand-blue" />
-                <span className="font-mono">{sup.phone}</span>
-              </p>
-              <p className="flex items-center gap-1.5">
-                <MapPin className="size-3.5 text-slate-400" />
-                <span>{sup.address}</span>
-              </p>
-            </div>
-
-            <div className="rounded-xl bg-surface p-3 space-y-1.5 text-xs">
-              <div className="flex justify-between">
-                <span className="text-apptext-secondary">Total Purchases:</span>
-                <span className="font-bold text-apptext-primary font-mono tabular-nums">
-                  {formatCurrency(sup.totalPurchased)}
-                </span>
-              </div>
-              <div className="flex justify-between font-bold">
-                <span className="text-rose-600">Current Payable Due:</span>
-                <span className="font-mono text-rose-700 tabular-nums">
-                  {formatCurrency(sup.currentPayable)}
-                </span>
-              </div>
-            </div>
-
-            <div className="pt-2 border-t border-slate-100 flex gap-2">
-              <button
-                onClick={() => setOrderSheetSupplier(sup)}
-                className="flex-1 flex items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white py-2 text-xs font-bold text-brand-primary hover:bg-surface transition"
-              >
-                <FileSpreadsheet className="size-3.5 text-brand-blue" />
-                <span>Generate Order Sheet</span>
-              </button>
-            </div>
-          </div>
-        ))}
+          <button className={btn.primary} onClick={save} disabled={touched && !valid}>
+            Save supplier
+          </button>
+        </>
+      }
+    >
+      <div className="grid gap-4 sm:grid-cols-2">
+        <Field label="Company name" error={touched ? errors.companyName : undefined}>
+          {(id) => <input id={id} value={f.companyName} onChange={(e) => set({ companyName: e.target.value })} className={inputClass} placeholder="e.g. ACI Pharmaceuticals Ltd." />}
+        </Field>
+        <Field label="Depot / display name" hint="Optional">
+          {(id) => <input id={id} value={f.name} onChange={(e) => set({ name: e.target.value })} className={inputClass} placeholder="e.g. ACI Tejgaon Depot" />}
+        </Field>
+        <Field label="Contact person">
+          {(id) => <input id={id} value={f.contactPerson} onChange={(e) => set({ contactPerson: e.target.value })} className={inputClass} placeholder="e.g. Mizanur Rahman (ASM)" />}
+        </Field>
+        <Field label="Phone" error={touched ? errors.phone : undefined}>
+          {(id) => <input id={id} value={f.phone} onChange={(e) => set({ phone: e.target.value })} className={cn(inputClass, "font-mono")} placeholder="+8801711223344" />}
+        </Field>
+        <Field label="Email" hint="Optional">
+          {(id) => <input id={id} type="email" value={f.email} onChange={(e) => set({ email: e.target.value })} className={inputClass} />}
+        </Field>
+        <Field label="Address">
+          {(id) => <input id={id} value={f.address} onChange={(e) => set({ address: e.target.value })} className={inputClass} placeholder="Tejgaon Industrial Area, Dhaka" />}
+        </Field>
+        <Field label="Payment terms (days)" hint="Default for new purchase orders">
+          {(id) => <input id={id} type="number" min={0} value={f.creditDays} onChange={(e) => set({ creditDays: Math.max(0, Math.floor(Number(e.target.value) || 0)) })} className={cn(inputClass, "tabular-nums")} />}
+        </Field>
+        <Field label="Previous balance (৳)" hint="What you already owe them, if anything">
+          {(id) => <input id={id} type="number" min={0} value={f.opening || ""} placeholder="0" onChange={(e) => set({ opening: Math.max(0, Number(e.target.value) || 0) })} className={cn(inputClass, "tabular-nums")} />}
+        </Field>
       </div>
-
-      {/* ADD SUPPLIER MODAL */}
-      {showAddModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm">
-          <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl space-y-4">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-              <h3 className="text-base font-bold text-brand-primary">Register New Supplier Depot</h3>
-              <button onClick={() => setShowAddModal(false)} className="text-slate-400 hover:text-slate-600">
-                <X className="size-5" />
-              </button>
-            </div>
-
-            <form onSubmit={handleCreateSupplier} className="space-y-3 text-xs">
-              <div>
-                <label className="block font-bold text-apptext-primary mb-1">Company / Manufacturer Name *</label>
-                <input
-                  type="text"
-                  required
-                  placeholder="e.g. ACI Pharmaceuticals Ltd."
-                  value={companyName}
-                  onChange={(e) => setCompanyName(e.target.value)}
-                  className="w-full rounded-xl border border-slate-200 p-2.5 text-xs focus:border-brand-primary focus:outline-none"
-                />
-              </div>
-
-              <div>
-                <label className="block font-bold text-apptext-primary mb-1">Contact Person (ASM / Representative)</label>
-                <input
-                  type="text"
-                  placeholder="e.g. Mizanur Rahman"
-                  value={contactPerson}
-                  onChange={(e) => setContactPerson(e.target.value)}
-                  className="w-full rounded-xl border border-slate-200 p-2.5 text-xs focus:border-brand-primary focus:outline-none"
-                />
-              </div>
-
-              <div>
-                <label className="block font-bold text-apptext-primary mb-1">Phone Number *</label>
-                <input
-                  type="text"
-                  required
-                  placeholder="e.g. +8801711223344"
-                  value={phone}
-                  onChange={(e) => setPhone(e.target.value)}
-                  className="w-full rounded-xl border border-slate-200 p-2.5 text-xs font-mono focus:border-brand-primary focus:outline-none"
-                />
-              </div>
-
-              <div>
-                <label className="block font-bold text-apptext-primary mb-1">Depot Address</label>
-                <input
-                  type="text"
-                  placeholder="e.g. Tejgaon Industrial Area, Dhaka"
-                  value={address}
-                  onChange={(e) => setAddress(e.target.value)}
-                  className="w-full rounded-xl border border-slate-200 p-2.5 text-xs focus:border-brand-primary focus:outline-none"
-                />
-              </div>
-
-              <div className="flex justify-end gap-2 pt-3 border-t border-slate-100">
-                <button
-                  type="button"
-                  onClick={() => setShowAddModal(false)}
-                  className="rounded-xl border border-slate-200 px-4 py-2 font-bold text-slate-600"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="rounded-xl bg-brand-primary px-5 py-2 font-bold text-white hover:bg-brand-hover shadow-xs"
-                >
-                  Save Supplier
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {/* GENERATE RE-ORDER SHEET MODAL */}
-      {orderSheetSupplier && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm">
-          <div className="w-full max-w-2xl rounded-2xl bg-white p-6 shadow-2xl space-y-5 max-h-[90vh] overflow-y-auto">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-              <div>
-                <span className="text-[10px] font-extrabold uppercase tracking-widest text-brand-blue">
-                  CONFIDENCE PHARMA • REORDER SHEET
-                </span>
-                <h3 className="text-base font-bold text-brand-primary">
-                  Purchase Reorder Sheet: {orderSheetSupplier.companyName}
-                </h3>
-              </div>
-              <button onClick={() => setOrderSheetSupplier(null)} className="text-slate-400 hover:text-slate-600">
-                <X className="size-5" />
-              </button>
-            </div>
-
-            <div className="rounded-xl bg-surface p-4 text-xs space-y-1">
-              <p className="font-bold text-brand-primary">Supplier Details:</p>
-              <p className="text-apptext-secondary">Depot: {orderSheetSupplier.companyName} • Contact: {orderSheetSupplier.contactPerson}</p>
-              <p className="text-apptext-secondary font-mono">Phone: {orderSheetSupplier.phone}</p>
-            </div>
-
-            <div>
-              <p className="text-xs font-bold uppercase tracking-wider text-slate-400 mb-2">
-                Automated Inventory Replenishment Requirements (Low Stock Items)
-              </p>
-              <div className="rounded-xl border border-slate-200 overflow-hidden">
-                <table className="w-full text-left text-xs">
-                  <thead className="bg-surface border-b border-slate-200 text-apptext-secondary font-semibold uppercase text-[10px]">
-                    <tr>
-                      <th className="p-3">Required Medicine</th>
-                      <th className="p-3">Current Stock</th>
-                      <th className="p-3">Reorder Threshold</th>
-                      <th className="p-3 font-bold text-brand-primary">Recommended Order Qty</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {lowStockItems.length > 0 ? (
-                      lowStockItems.map((p) => (
-                        <tr key={p.id}>
-                          <td className="p-3 font-bold text-apptext-primary">
-                            {p.nameEn}
-                            <span className="block text-[10px] text-apptext-secondary font-normal">{p.genericName}</span>
-                          </td>
-                          <td className="p-3 font-mono text-rose-600 font-bold tabular-nums">
-                            {p.totalStockUnits} {p.baseUnit}s
-                          </td>
-                          <td className="p-3 font-mono text-slate-500 tabular-nums">
-                            {p.reorderLevel} {p.baseUnit}s
-                          </td>
-                          <td className="p-3 font-mono font-black text-brand-primary tabular-nums">
-                            {(p.reorderLevel * 2 - p.totalStockUnits).toLocaleString()} {p.baseUnit}s (Replenish)
-                          </td>
-                        </tr>
-                      ))
-                    ) : (
-                      <tr>
-                        <td colSpan={4} className="p-4 text-center text-slate-500">
-                          All products currently meet safety stock threshold.
-                        </td>
-                      </tr>
-                    )}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-
-            <div className="flex justify-between items-center pt-3 border-t border-slate-100">
-              <button
-                onClick={() => alert(`Printing official Purchase Order Sheet for ${orderSheetSupplier.companyName}`)}
-                className="flex items-center gap-1.5 rounded-xl border border-brand-primary bg-white px-4 py-2 text-xs font-bold text-brand-primary hover:bg-brand-light/30 transition"
-              >
-                <Printer className="size-4" />
-                <span>Print Order Sheet</span>
-              </button>
-
-              <button
-                onClick={() => setOrderSheetSupplier(null)}
-                className="rounded-xl bg-brand-primary px-4 py-2 text-xs font-bold text-white hover:bg-brand-hover"
-              >
-                Close
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-    </div>
+    </Modal>
   );
 }

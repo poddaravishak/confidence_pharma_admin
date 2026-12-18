@@ -1,449 +1,280 @@
 "use client";
 
-import React, { useState } from "react";
-import { DEMO_TODAY } from "@/lib/db/inventory-data";
-import { InventoryItem } from "@/lib/types";
+import React, { Suspense, useMemo, useState } from "react";
+import Link from "next/link";
+import { useRouter, useSearchParams } from "next/navigation";
+import { AlertTriangle, ClipboardList, PackagePlus, Plus, Truck, Wallet } from "lucide-react";
+import { PurchaseOrderStatus } from "@/lib/types";
+import { PURCHASE_TODAY, isOpen, poTotals } from "@/lib/purchases";
+import { formatDay } from "@/lib/inventory";
 import { cn, formatCurrency } from "@/lib/utils";
-import { daysUntil, formatBase } from "@/lib/inventory";
-import { conversionChain, defaultPurchaseLevel, findLevel, unitLevels } from "@/lib/units";
-import { inputClass } from "@/components/ui";
+import { Card, EmptyState, FilterPills, PageHeader, SearchInput, StatCard, btn, inputClass } from "@/components/ui";
 import { useInventory } from "@/components/inventory/InventoryProvider";
-import { UnitQty, UnitQuantityInput, unitQtyToBase } from "@/components/units";
-import { AlertTriangle, Camera, CheckCircle2, Plus, Sparkles, Trash2, X } from "lucide-react";
+import { usePurchases } from "@/components/purchases/PurchaseProvider";
+import { useAppStore } from "@/lib/store/AppStore";
+import { ReceiveStockModal } from "@/components/inventory/ReceiveStockModal";
+import { LateTag, MoneyCell, OverdueTag, PaymentBadge, PoStatusBadge, ReceivedBar } from "@/components/purchases/shared";
 
-/**
- * A purchase invoice line. Quantity is entered in the item's default purchase
- * unit (Box, Carton…) or any other unit, and received into stock in base units.
- */
-interface PurchaseRow {
-  id: string;
-  itemId: string;
-  batchNo: string;
-  expiryDate: string;
-  qty: UnitQty;
-  /** Rate per chosen unit; null = the unit's catalog cost. */
-  rate?: number | null;
-  isOcr?: boolean;
-}
-
-/** A line in the item's default purchase unit. */
-const purchaseQty = (item: InventoryItem | undefined, qty: number): UnitQty => ({
-  qty,
-  levelId: item ? defaultPurchaseLevel(item).id : "base",
-});
+type Filter = "ALL" | "OPEN" | "LATE" | "DUE" | PurchaseOrderStatus;
 
 export default function PurchasesPage() {
-  const [ocrScanning, setOcrScanning] = useState(false);
-  const [ocrSuccess, setOcrSuccess] = useState(false);
-  const [successBanner, setSuccessBanner] = useState<string | null>(null);
-  const [errors, setErrors] = useState<string[]>([]);
+  return (
+    <Suspense>
+      <PurchaseOrdersView />
+    </Suspense>
+  );
+}
 
-  const { items: catalog, itemById, suppliers, warehouses, receiveStock, batches } = useInventory();
+function PurchaseOrdersView() {
+  const router = useRouter();
+  const params = useSearchParams();
+  const { supplierById, itemById, suppliers } = useInventory();
+  const { purchaseOrders, payments } = usePurchases();
+  const { can } = useAppStore();
 
-  const [supplierId, setSupplierId] = useState(suppliers[0].id);
-  const [warehouseId, setWarehouseId] = useState((warehouses.find((w) => w.isPrimary) ?? warehouses[0]).id);
-  const [invoiceNo, setInvoiceNo] = useState("INV-2026-0041");
-  const [purchaseDate, setPurchaseDate] = useState(DEMO_TODAY);
+  const [filter, setFilter] = useState<Filter>((params.get("status") as Filter) ?? "ALL");
+  const [query, setQuery] = useState("");
+  const [supplier, setSupplier] = useState(params.get("supplier") ?? "ALL");
+  const [directOpen, setDirectOpen] = useState(false);
 
-  const [items, setItems] = useState<PurchaseRow[]>(() => [
-    {
-      id: "1",
-      itemId: "prod-01",
-      batchNo: "BEX-NX-2601",
-      expiryDate: "2028-05-30",
-      qty: purchaseQty(itemById["prod-01"], 50),
-      isOcr: false,
-    },
-  ]);
+  const rows = useMemo(
+    () => purchaseOrders.map((po) => ({ po, t: poTotals(po, payments) })),
+    [purchaseOrders, payments]
+  );
 
-  const setRow = (id: string, patch: Partial<PurchaseRow>) =>
-    setItems((prev) => prev.map((it) => (it.id === id ? { ...it, ...patch } : it)));
-
-  /** Chosen unit, its cost, base units received and line total for a row. */
-  const lineOf = (row: PurchaseRow) => {
-    const item = itemById[row.itemId];
-    if (!item) return null;
-    const level = findLevel(item, { id: row.qty.levelId }) ?? unitLevels(item)[0];
-    const rate = row.rate ?? level.cost;
-    return { item, level, rate, base: unitQtyToBase(item, row.qty), total: (row.qty.qty || 0) * rate };
-  };
-
-  const simulateOCR = () => {
-    setOcrScanning(true);
-    setTimeout(() => {
-      setOcrScanning(false);
-      setOcrSuccess(true);
-      setInvoiceNo("BEX-89012");
-      // Add OCR extracted rows
-      setItems((prev) => [
-        ...prev,
-        {
-          id: `ocr-${Date.now()}`,
-          itemId: "prod-15",
-          batchNo: "ACM-ORS-9921",
-          expiryDate: "2027-11-15",
-          qty: purchaseQty(itemById["prod-15"], 3),
-          isOcr: true,
-        },
-      ]);
-    }, 1500);
-  };
-
-  const handleAddItem = () => {
-    setItems((prev) => [
-      ...prev,
-      {
-        id: `manual-${Date.now()}`,
-        itemId: "prod-16",
-        batchNo: `SQ-B-${Math.floor(1000 + Math.random() * 9000)}`,
-        expiryDate: "2027-08-30",
-        qty: purchaseQty(itemById["prod-16"], 1),
-        isOcr: false,
-      },
-    ]);
-  };
-
-  const handleRemoveItem = (id: string) => {
-    if (items.length > 1) {
-      setItems((prev) => prev.filter((it) => it.id !== id));
-    }
-  };
-
-  const lines = items.map(lineOf);
-  const grandTotal = lines.reduce((sum, l) => sum + (l?.total ?? 0), 0);
-
-  const handleSavePurchase = () => {
-    const problems: string[] = [];
-    if (!invoiceNo.trim()) problems.push("Enter the invoice / challan number.");
-    items.forEach((row, idx) => {
-      const l = lines[idx];
-      const name = l?.item.name ?? `Line ${idx + 1}`;
-      if (!row.batchNo.trim()) problems.push(`${name}: batch number is missing.`);
-      if (!row.expiryDate) problems.push(`${name}: expiry date is missing.`);
-      else if (daysUntil(row.expiryDate) <= 0) problems.push(`${name}: batch is already expired.`);
-      else if (l) {
-        const clash = batches.find(
-          (b) =>
-            b.itemId === l.item.id &&
-            b.warehouseId === warehouseId &&
-            b.batchNumber.trim().toLowerCase() === row.batchNo.trim().toLowerCase() &&
-            b.expiryDate !== row.expiryDate
-        );
-        if (clash) problems.push(`${name}: batch ${clash.batchNumber} already exists with expiry ${clash.expiryDate}.`);
+  /* ---------- KPIs ---------- */
+  const kpi = useMemo(() => {
+    let openCount = 0;
+    let openValue = 0;
+    let late = 0;
+    let due = 0;
+    let overdue = 0;
+    let overdueOrders = 0;
+    for (const { po, t } of rows) {
+      if (isOpen(po)) {
+        openCount++;
+        openValue += t.pendingValue;
       }
-      if (!l || l.base <= 0) problems.push(`${name}: quantity must be greater than 0.`);
-      const wh = warehouses.find((w) => w.id === warehouseId);
-      if (l?.item.isColdChain && wh && !wh.hasColdRoom) problems.push(`${name}: ${wh.name} has no cold room.`);
-    });
-    setErrors(problems);
-    if (problems.length) return;
+      if (t.lateDays > 0) late++;
+      due += t.due;
+      if (t.overdueDays > 0) {
+        overdue += t.due;
+        overdueOrders++;
+      }
+    }
+    const month = PURCHASE_TODAY.slice(0, 7);
+    const paidThisMonth = payments.filter((p) => p.date.startsWith(month)).reduce((s, p) => s + p.amount, 0);
+    return { openCount, openValue, late, due, overdue, overdueOrders, paidThisMonth };
+  }, [rows, payments]);
 
-    // Stock is always received in base units; cost is stored per base unit.
-    const result = receiveStock({
-      warehouseId,
-      reference: invoiceNo.trim(),
-      supplierId,
-      note: `Purchase invoice dated ${purchaseDate}`,
-      lines: items.map((row, idx) => {
-        const l = lines[idx]!;
-        return {
-          itemId: l.item.id,
-          batchNumber: row.batchNo,
-          expiryDate: row.expiryDate,
-          quantity: l.base,
-          unitCost: l.level.factor > 0 ? l.rate / l.level.factor : 0,
-        };
-      }),
-    });
-    if (!result) return;
-    const received = lines
-      .filter((l): l is NonNullable<typeof l> => !!l && l.base > 0)
-      .map((l) => `${l.item.name} +${formatBase(l.base, l.item)}`)
-      .join(", ");
-    setSuccessBanner(
-      `Purchase invoice ${result.reference} for ${formatCurrency(result.value)} received into stock: ${received}.`
-    );
-    // Start a fresh invoice so the same delivery can't be posted twice.
-    setOcrSuccess(false);
-    setInvoiceNo("");
-    setItems(() => [{ id: `fresh-${invoiceNo}-${result.reference}`, itemId: catalog[0].id, batchNo: "", expiryDate: "", qty: purchaseQty(catalog[0], 1) }]);
-    setTimeout(() => setSuccessBanner(null), 8000);
-  };
+  const counts = useMemo(() => {
+    const c: Record<Filter, number> = { ALL: rows.length, OPEN: 0, LATE: 0, DUE: 0, DRAFT: 0, ORDERED: 0, PARTIALLY_RECEIVED: 0, RECEIVED: 0, CANCELLED: 0 };
+    for (const { po, t } of rows) {
+      c[po.status]++;
+      if (isOpen(po)) c.OPEN++;
+      if (t.lateDays > 0) c.LATE++;
+      if (t.due > 0) c.DUE++;
+    }
+    return c;
+  }, [rows]);
+
+  const visible = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return rows
+      .filter(({ po, t }) => {
+        if (filter === "OPEN" && !isOpen(po)) return false;
+        if (filter === "LATE" && t.lateDays <= 0) return false;
+        if (filter === "DUE" && t.due <= 0) return false;
+        if (!["ALL", "OPEN", "LATE", "DUE"].includes(filter) && po.status !== filter) return false;
+        if (supplier !== "ALL" && po.supplierId !== supplier) return false;
+        if (!q) return true;
+        return [
+          po.id,
+          po.supplierRef ?? "",
+          supplierById[po.supplierId]?.name ?? "",
+          ...po.receipts.map((r) => r.invoiceNo),
+          ...po.lines.map((l) => itemById[l.itemId]?.name ?? ""),
+        ].some((f) => f.toLowerCase().includes(q));
+      })
+      .sort((a, b) => b.po.orderDate.localeCompare(a.po.orderDate) || b.po.id.localeCompare(a.po.id));
+  }, [rows, filter, supplier, query, supplierById, itemById]);
+
+  const filters: { id: Filter; label: string; count: number }[] = [
+    { id: "ALL", label: "All", count: counts.ALL },
+    { id: "DRAFT", label: "Draft", count: counts.DRAFT },
+    { id: "OPEN", label: "Awaiting delivery", count: counts.OPEN },
+    { id: "LATE", label: "Late", count: counts.LATE },
+    { id: "RECEIVED", label: "Received", count: counts.RECEIVED },
+    { id: "DUE", label: "Payment due", count: counts.DUE },
+    { id: "CANCELLED", label: "Cancelled", count: counts.CANCELLED },
+  ];
 
   return (
-    <div className="space-y-6">
-      {/* Header */}
-      <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
-        <div>
-          <h1 className="text-xl font-bold tracking-tight text-brand-primary sm:text-2xl text-balance">
-            Purchase Management & Assisted OCR Scanner
-          </h1>
-          <p className="text-xs text-apptext-secondary text-pretty">
-            Supplier procurement entry with camera/PDF OCR assisted line extraction (SRS §19 & §20)
-          </p>
-        </div>
+    <div className="space-y-5">
+      <PageHeader
+        title="Purchase orders"
+        description="Order from suppliers, receive deliveries into stock and track what you have paid and still owe."
+        actions={
+          <>
+            {can("purchases", "create") && (
+              <button className={btn.secondary} onClick={() => setDirectOpen(true)}>
+                <PackagePlus className="size-4" aria-hidden />
+                Receive without PO
+              </button>
+            )}
+            {can("purchases", "create") && (
+              <Link href="/purchases/new" className={btn.primary}>
+                <Plus className="size-4" aria-hidden />
+                New purchase order
+              </Link>
+            )}
+          </>
+        }
+      />
 
-        <button
-          onClick={simulateOCR}
-          disabled={ocrScanning}
-          className="flex items-center gap-1.5 rounded-xl bg-brand-blue px-3.5 py-2 text-xs font-bold text-white shadow-xs hover:bg-blue-600 disabled:opacity-50 transition"
-        >
-          <Camera className="size-4" />
-          <span>{ocrScanning ? "Scanning Invoice via OCR..." : "Scan Paper Invoice (OCR)"}</span>
-        </button>
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4 lg:gap-4">
+        <StatCard
+          label="Awaiting delivery"
+          value={kpi.openCount}
+          hint={`${formatCurrency(kpi.openValue)} still to arrive`}
+          icon={Truck}
+          tone="blue"
+          active={filter === "OPEN"}
+          onClick={() => setFilter(filter === "OPEN" ? "ALL" : "OPEN")}
+        />
+        <StatCard
+          label="Late deliveries"
+          value={kpi.late}
+          hint="Past the expected date"
+          icon={AlertTriangle}
+          tone={kpi.late ? "rose" : "slate"}
+          active={filter === "LATE"}
+          onClick={() => setFilter(filter === "LATE" ? "ALL" : "LATE")}
+        />
+        <StatCard
+          label="Due on orders"
+          value={formatCurrency(kpi.due)}
+          hint={kpi.overdue > 0 ? <span className="font-medium text-rose-700">{formatCurrency(kpi.overdue)} overdue on {kpi.overdueOrders} {kpi.overdueOrders === 1 ? "order" : "orders"}</span> : "Nothing overdue"}
+          icon={Wallet}
+          tone={kpi.overdue ? "rose" : kpi.due ? "amber" : "slate"}
+          active={filter === "DUE"}
+          onClick={() => setFilter(filter === "DUE" ? "ALL" : "DUE")}
+        />
+        <StatCard label="Paid this month" value={formatCurrency(kpi.paidThisMonth)} hint="All supplier payments" icon={ClipboardList} tone="slate" />
       </div>
 
-      {/* Success Notification */}
-      {successBanner && (
-        <div className="flex items-center justify-between rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-bold text-brand-green">
-          <div className="flex items-center gap-2">
-            <CheckCircle2 className="size-4 text-brand-green" />
-            <span>{successBanner}</span>
-          </div>
-          <button onClick={() => setSuccessBanner(null)} className="text-emerald-700 hover:text-emerald-900">
-            <X className="size-4" />
-          </button>
-        </div>
-      )}
-
-      {errors.length > 0 && (
-        <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-700">
-          <p className="mb-1 flex items-center gap-2 font-bold">
-            <AlertTriangle className="size-4" />
-            Fix these before saving — nothing was added to stock:
-          </p>
-          <ul className="list-disc space-y-0.5 pl-6">
-            {errors.map((e) => (
-              <li key={e}>{e}</li>
-            ))}
-          </ul>
-        </div>
-      )}
-
-      {/* OCR Scanner Feedback Card */}
-      {ocrSuccess && (
-        <div className="rounded-2xl border border-brand-blue/30 bg-brand-light/40 p-4">
-          <div className="flex items-start gap-3">
-            <div className="rounded-xl bg-brand-light p-2 text-brand-primary">
-              <Sparkles className="size-5" />
-            </div>
-            <div className="flex-1">
-              <h4 className="text-xs font-bold text-brand-primary">
-                Assisted OCR Extracted Data from Supplier Challan #BEX-89012
-              </h4>
-              <p className="text-[11px] text-apptext-secondary mt-0.5">
-                Lines automatically populated below. Review and edit values before committing to inventory.
-              </p>
-            </div>
-            <button
-              onClick={() => setOcrSuccess(false)}
-              className="text-xs font-bold text-brand-blue hover:underline"
-            >
-              Dismiss
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Purchase Entry Form */}
-      <div className="min-w-0 rounded-2xl border border-slate-200/80 bg-white p-4 shadow-xs space-y-6 sm:p-6">
-        <h2 className="text-xs font-bold uppercase tracking-wider text-slate-400">
-          New Purchase Invoice Header
-        </h2>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 text-xs">
-          <div>
-            <label className="block font-bold text-apptext-primary mb-1">Select Supplier Depot:</label>
-            <select 
-              value={supplierId}
-              onChange={(e) => setSupplierId(e.target.value)}
-              className="w-full rounded-xl border border-slate-200 p-2.5 text-apptext-primary"
-            >
+      <Card className="overflow-hidden">
+        <div className="space-y-3 border-b border-slate-200 p-3 sm:p-4">
+          <FilterPills label="Filter purchase orders" value={filter} onChange={setFilter} options={filters} />
+          <div className="flex flex-col gap-2 sm:flex-row">
+            <SearchInput value={query} onChange={setQuery} placeholder="Search PO no., supplier, invoice no. or product" className="flex-1" />
+            <select aria-label="Supplier" value={supplier} onChange={(e) => setSupplier(e.target.value)} className={cn(inputClass, "sm:w-64")}>
+              <option value="ALL">All suppliers</option>
               {suppliers.map((s) => (
                 <option key={s.id} value={s.id}>
-                  {s.companyName} ({s.name})
+                  {s.name}
                 </option>
               ))}
             </select>
-          </div>
-
-          <div>
-            <label className="block font-bold text-apptext-primary mb-1">Receive Into Warehouse:</label>
-            <select
-              value={warehouseId}
-              onChange={(e) => setWarehouseId(e.target.value)}
-              className="w-full rounded-xl border border-slate-200 p-2.5 text-apptext-primary"
-            >
-              {warehouses.map((w) => (
-                <option key={w.id} value={w.id}>
-                  {w.name} ({w.code})
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div>
-            <label className="block font-bold text-apptext-primary mb-1">Invoice / Challan Number:</label>
-            <input
-              type="text"
-              value={invoiceNo}
-              onChange={(e) => setInvoiceNo(e.target.value)}
-              className="w-full rounded-xl border border-slate-200 p-2.5 font-mono font-bold text-brand-primary"
-            />
-          </div>
-
-          <div>
-            <label className="block font-bold text-apptext-primary mb-1">Purchase Date:</label>
-            <input
-              type="date"
-              value={purchaseDate}
-              onChange={(e) => setPurchaseDate(e.target.value)}
-              className="w-full rounded-xl border border-slate-200 p-2.5 text-apptext-primary"
-            />
           </div>
         </div>
 
-        {/* Purchase Line Items */}
-        <div>
-          <div className="flex items-center justify-between mb-2">
-            <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400">
-              Purchased Medicine Items & Batches
-            </h3>
-            <button 
-              type="button"
-              onClick={handleAddItem}
-              className="flex items-center gap-1 text-xs font-bold text-brand-blue hover:text-brand-primary transition"
-            >
-              <Plus className="size-3.5" />
-              <span>Add Another Item</span>
-            </button>
-          </div>
-
-          <div className="overflow-x-auto rounded-xl border border-slate-200">
-            <table className="w-full min-w-[960px] text-left text-xs">
-              <thead className="bg-surface border-b border-slate-200 text-apptext-secondary font-semibold uppercase text-[11px]">
+        {visible.length === 0 ? (
+          <EmptyState
+            icon={ClipboardList}
+            title={rows.length === 0 ? "No purchase orders yet" : "No purchase orders match"}
+            description={rows.length === 0 ? "Create your first purchase order to start tracking deliveries and dues." : "Try another filter or search."}
+            action={
+              rows.length === 0 ? (
+                <Link href="/purchases/new" className={btn.primary}>
+                  <Plus className="size-4" aria-hidden />
+                  New purchase order
+                </Link>
+              ) : (
+                <button
+                  className={btn.ghost}
+                  onClick={() => {
+                    setFilter("ALL");
+                    setQuery("");
+                    setSupplier("ALL");
+                  }}
+                >
+                  Clear filters
+                </button>
+              )
+            }
+          />
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[1080px] text-left text-sm">
+              <thead className="bg-surface text-xs font-medium text-apptext-secondary">
                 <tr>
-                  <th className="p-3">Medicine Description</th>
-                  <th className="p-3">Batch No</th>
-                  <th className="p-3">Expiry Date</th>
-                  <th className="p-3">Quantity</th>
-                  <th className="p-3">Rate (৳)</th>
-                  <th className="p-3 text-right">Line Total</th>
-                  <th className="p-3 text-center">Action</th>
+                  <th className="px-4 py-2.5">PO</th>
+                  <th className="px-3 py-2.5">Supplier</th>
+                  <th className="px-3 py-2.5">Ordered · expected</th>
+                  <th className="px-3 py-2.5 text-right">Order total</th>
+                  <th className="w-40 px-3 py-2.5">Received</th>
+                  <th className="px-3 py-2.5">Status</th>
+                  <th className="px-3 py-2.5">Payment</th>
+                  <th className="px-4 py-2.5">Paid · due</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {items.map((it, idx) => {
-                  const line = lines[idx];
-                  return (
-                    <tr key={it.id} className={cn("align-top", it.isOcr && "bg-brand-light/20")}>
-                      <td className="p-3">
-                        <select
-                          aria-label="Product"
-                          value={it.itemId}
-                          onChange={(e) => setRow(it.id, { itemId: e.target.value, qty: purchaseQty(itemById[e.target.value], 1), rate: null })}
-                          className={cn(inputClass, "w-60 font-semibold")}
-                        >
-                          {catalog.map((c) => (
-                            <option key={c.id} value={c.id}>
-                              {c.name}
-                            </option>
-                          ))}
-                        </select>
-                        <span className="mt-1 block text-[11px] text-apptext-secondary">
-                          {line ? conversionChain(line.item) : ""} {it.isOcr && "• ★ OCR Extracted"}
-                        </span>
-                      </td>
-                      <td className="p-3">
-                        <input
-                          aria-label="Batch number"
-                          value={it.batchNo}
-                          onChange={(e) => setRow(it.id, { batchNo: e.target.value })}
-                          className={cn(inputClass, "w-36 font-mono font-bold text-brand-primary")}
-                        />
-                      </td>
-                      <td className="p-3">
-                        <input
-                          type="date"
-                          aria-label="Expiry date"
-                          value={it.expiryDate}
-                          onChange={(e) => setRow(it.id, { expiryDate: e.target.value })}
-                          className={cn(inputClass, "w-36")}
-                        />
-                      </td>
-                      <td className="p-3">
-                        {line && (
-                          <UnitQuantityInput
-                            item={line.item}
-                            value={it.qty}
-                            onChange={(qty) => setRow(it.id, { qty, rate: qty.levelId === it.qty.levelId ? it.rate : null })}
-                            className="w-52"
-                          />
-                        )}
-                      </td>
-                      <td className="p-3 font-mono tabular-nums">
-                        {line && (
-                          <>
-                            <input
-                              type="number"
-                              min={0}
-                              step="0.01"
-                              aria-label="Rate"
-                              value={line.rate}
-                              onChange={(e) => setRow(it.id, { rate: Math.max(0, Number(e.target.value) || 0) })}
-                              className={cn(inputClass, "w-28 tabular-nums")}
-                            />
-                            <span className="mt-1 block font-sans text-[11px] text-apptext-secondary">
-                              per {line.level.name.toLowerCase()}
-                            </span>
-                          </>
-                        )}
-                      </td>
-                      <td className="p-3 text-right font-black text-brand-primary font-mono tabular-nums">
-                        {formatCurrency(line?.total ?? 0)}
-                      </td>
-                      <td className="p-3 text-center">
-                        <button
-                          onClick={() => handleRemoveItem(it.id)}
-                          disabled={items.length <= 1}
-                          className="text-slate-400 hover:text-rose-600 disabled:opacity-30 p-1"
-                          title="Remove Item"
-                        >
-                          <Trash2 className="size-3.5" />
-                        </button>
-                      </td>
-                    </tr>
-                  );
-                })}
+                {visible.map(({ po, t }) => (
+                  <tr
+                    key={po.id}
+                    onClick={() => router.push(`/purchases/${po.id}`)}
+                    className="cursor-pointer align-top transition hover:bg-surface/70"
+                  >
+                    <td className="px-4 py-3">
+                      <Link href={`/purchases/${po.id}`} className="font-mono text-sm font-semibold text-brand-primary hover:underline" onClick={(e) => e.stopPropagation()}>
+                        {po.id}
+                      </Link>
+                      <p className="text-xs text-apptext-secondary">
+                        {po.lines.length} {po.lines.length === 1 ? "item" : "items"}
+                        {po.source === "DIRECT" && " · direct"}
+                        {po.source === "REORDER" && " · from reorder"}
+                      </p>
+                    </td>
+                    <td className="px-3 py-3">
+                      <p className="font-medium text-apptext-primary">{supplierById[po.supplierId]?.name ?? po.supplierId}</p>
+                      {po.receipts.length > 0 && (
+                        <p className="font-mono text-xs text-slate-400">{po.receipts.map((r) => r.invoiceNo).join(", ")}</p>
+                      )}
+                    </td>
+                    <td className="px-3 py-3 text-xs text-apptext-secondary">
+                      <p>{formatDay(po.orderDate)}</p>
+                      <p className="flex flex-wrap items-center gap-1.5">
+                        → {formatDay(po.expectedDate)} <LateTag days={t.lateDays} />
+                      </p>
+                    </td>
+                    <td className="px-3 py-3 text-right font-semibold tabular-nums text-apptext-primary">{formatCurrency(t.ordered)}</td>
+                    <td className="px-3 py-3">
+                      {po.status === "DRAFT" || po.status === "CANCELLED" ? <span className="text-xs text-slate-400">—</span> : <ReceivedBar pct={t.receivedPct} />}
+                    </td>
+                    <td className="px-3 py-3">
+                      <PoStatusBadge po={po} />
+                    </td>
+                    <td className="px-3 py-3">
+                      <div className="flex flex-col items-start gap-1">
+                        {(po.status !== "DRAFT" && po.status !== "CANCELLED") || t.paid > 0 ? <PaymentBadge state={t.payment} /> : <span className="text-xs text-slate-400">—</span>}
+                        <OverdueTag days={t.overdueDays} />
+                      </div>
+                    </td>
+                    <td className="px-4 py-3">
+                      <MoneyCell t={t} />
+                    </td>
+                  </tr>
+                ))}
               </tbody>
             </table>
           </div>
-        </div>
+        )}
+      </Card>
 
-        {/* Invoice Grand Total */}
-        <div className="flex justify-end pt-2">
-          <div className="rounded-xl bg-surface p-4 w-full sm:w-72 space-y-1.5 text-xs">
-            <div className="flex justify-between text-apptext-secondary">
-              <span>Items Total:</span>
-              <span className="font-mono tabular-nums">{items.length} Lines</span>
-            </div>
-            <div className="border-t border-slate-200 pt-1.5 flex justify-between text-sm font-black text-brand-primary">
-              <span>Total Invoice Cost:</span>
-              <span className="font-mono text-base tabular-nums">{formatCurrency(grandTotal)}</span>
-            </div>
-          </div>
-        </div>
-
-        {/* Action Button */}
-        <div className="flex justify-end pt-2 border-t border-slate-100">
-          <button
-            onClick={handleSavePurchase}
-            className="rounded-xl bg-brand-primary px-5 py-2.5 text-xs font-bold text-white shadow-xs hover:bg-brand-hover transition"
-          >
-            Save Purchase & Add to Stock
-          </button>
-        </div>
-      </div>
+      {directOpen && (
+        <ReceiveStockModal onClose={() => setDirectOpen(false)} onReceived={({ poId }) => router.push(`/purchases/${poId}`)} />
+      )}
     </div>
   );
 }

@@ -60,7 +60,7 @@ const navGroups: { label: string; items: NavItem[] }[] = [
     items: [
       { label: "Products & catalog", href: "/catalog", icon: Pill, module: "catalog" },
       { label: "Inventory", href: "/inventory", icon: Boxes, module: "inventory", badgeKey: "inventory" },
-      { label: "Purchase entry", href: "/purchases", icon: FileText, module: "purchases" },
+      { label: "Purchase orders", href: "/purchases", icon: FileText, module: "purchases" },
       { label: "Suppliers & payables", href: "/suppliers", icon: Building2, module: "suppliers" },
     ],
   },

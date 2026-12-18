@@ -6,7 +6,6 @@ import {
   AdjustmentReason,
   BatchHold,
   InventoryItem,
-  PurchaseOrderDraft,
   StockAdjustment,
   StockBatch,
   StockCount,
@@ -22,7 +21,6 @@ import {
   CURRENT_USER,
   inventoryItems,
   inventorySuppliers,
-  purchaseOrderDrafts,
   stockAdjustments,
   stockBatches,
   stockCounts,
@@ -32,7 +30,6 @@ import {
 } from "@/lib/db/inventory-data";
 import { ItemStock, computeItemStock, movementTypeForReason } from "@/lib/inventory";
 import { withCatalogDefaults } from "@/lib/db/catalog-data";
-import { defaultPurchaseLevel } from "@/lib/units";
 
 type Toast = { id: number; message: string; tone: "success" | "warning" };
 
@@ -66,8 +63,6 @@ export interface ReceiveStockInput {
   /** Supplier invoice / challan number — stored on the batch and every ledger entry. */
   reference: string;
   supplierId?: string;
-  /** Purchase order being received (marked RECEIVED afterwards). */
-  purchaseOrderId?: string;
   note?: string;
   lines: ReceiveLineInput[];
 }
@@ -75,6 +70,8 @@ export interface ReceiveStockInput {
 export interface ReceiveStockResult {
   reference: string;
   lines: number;
+  /** Batch each input line went into (same order as the input lines) */
+  batchIds: string[];
   /** Batches created vs. existing batches topped up */
   created: number;
   toppedUp: number;
@@ -111,7 +108,6 @@ interface InventoryContextValue {
   adjustments: StockAdjustment[];
   counts: StockCount[];
   transfers: StockTransfer[];
-  purchaseOrders: PurchaseOrderDraft[];
 
   itemById: Record<string, InventoryItem>;
   batchById: Record<string, StockBatch>;
@@ -140,8 +136,7 @@ interface InventoryContextValue {
   receiveTransfer: (id: string) => void;
   cancelTransfer: (id: string) => void;
 
-  createPurchaseOrders: (lines: { itemId: string; packs: number }[]) => string[];
-  markPurchaseOrderSent: (id: string) => void;
+  addSupplier: (supplier: Supplier) => void;
 
   /**
    * Goods receipt: put new stock of existing products into a warehouse.
@@ -205,7 +200,7 @@ export function InventoryProvider({ children }: { children: React.ReactNode }) {
   const [adjustments, setAdjustments] = useState<StockAdjustment[]>(stockAdjustments);
   const [counts, setCounts] = useState<StockCount[]>(stockCounts);
   const [transfers, setTransfers] = useState<StockTransfer[]>(stockTransfers);
-  const [purchaseOrders, setPurchaseOrders] = useState<PurchaseOrderDraft[]>(purchaseOrderDrafts);
+  const [suppliers, setSuppliers] = useState<Supplier[]>(inventorySuppliers);
   const [warehouseFilter, setWarehouseFilter] = useState<WarehouseFilter>("ALL");
   const [toasts, setToasts] = useState<Toast[]>([]);
 
@@ -218,7 +213,7 @@ export function InventoryProvider({ children }: { children: React.ReactNode }) {
 
   const itemById = useMemo(() => byId(items), [items]);
   const warehouseById = useMemo(() => byId(warehouses), []);
-  const supplierById = useMemo(() => byId(inventorySuppliers), []);
+  const supplierById = useMemo(() => byId(suppliers), [suppliers]);
   const batchById = useMemo(() => byId(batches), [batches]);
 
   const scopedBatches = useMemo(
@@ -484,42 +479,15 @@ export function InventoryProvider({ children }: { children: React.ReactNode }) {
     notify(`${id} cancelled.`, "warning");
   };
 
-  /* ---------- purchase orders ---------- */
-
-  const createPurchaseOrders: InventoryContextValue["createPurchaseOrders"] = (lines) => {
-    const bySupplier: Record<string, PurchaseOrderDraft["lines"]> = {};
-    for (const l of lines) {
-      const item = itemById[l.itemId];
-      if (!item || l.packs <= 0) continue;
-      // Purchase lines are in the item's purchase unit (e.g. Carton = 500 Sachets).
-      const unit = defaultPurchaseLevel(item);
-      (bySupplier[item.supplierId] ||= []).push({
-        itemId: item.id,
-        packs: l.packs,
-        unitCost: unit.cost,
-        unitName: unit.name,
-        unitsPerPack: unit.factor,
-      });
-    }
-    const drafts: PurchaseOrderDraft[] = Object.entries(bySupplier).map(([supplierId, poLines]) => ({
-      id: next("PO-2611-"),
-      supplierId,
-      createdAt: nowIso(),
-      lines: poLines,
-      status: "DRAFT",
-    }));
-    setPurchaseOrders((prev) => [...drafts, ...prev]);
-    return drafts.map((d) => d.id);
-  };
-
-  const markPurchaseOrderSent = (id: string) =>
-    setPurchaseOrders((prev) => prev.map((p) => (p.id === id ? { ...p, status: "SENT" } : p)));
+  const addSupplier = (supplier: Supplier) => setSuppliers((prev) => [supplier, ...prev]);
 
   /* ---------- goods receipt ---------- */
 
-  const receiveStock: InventoryContextValue["receiveStock"] = ({ warehouseId, reference, purchaseOrderId, note, lines }) => {
-    const valid = lines.filter((l) => itemById[l.itemId] && l.quantity > 0 && l.batchNumber.trim() && l.expiryDate);
-    if (valid.length === 0) return null;
+  const receiveStock: InventoryContextValue["receiveStock"] = ({ warehouseId, reference, note, lines }) => {
+    // Callers validate; a bad line here is a programming error, so refuse the whole receipt.
+    const valid = lines;
+    if (valid.length === 0 || valid.some((l) => !itemById[l.itemId] || l.quantity <= 0 || !l.batchNumber.trim() || !l.expiryDate))
+      return null;
     const ref = reference.trim() || next("GRN-2611-");
     const today = nowIso().slice(0, 10);
 
@@ -528,6 +496,7 @@ export function InventoryProvider({ children }: { children: React.ReactNode }) {
     const topUps: Record<string, { qty: number; value: number }> = {};
     const moves: Omit<StockMovement, "id" | "date" | "performedBy">[] = [];
     let value = 0;
+    const batchIds: string[] = [];
 
     for (const l of valid) {
       const batchNumber = l.batchNumber.trim();
@@ -565,6 +534,7 @@ export function InventoryProvider({ children }: { children: React.ReactNode }) {
         });
       }
       value += l.quantity * l.unitCost;
+      batchIds.push(batchId);
       moves.push({
         itemId: l.itemId,
         batchId,
@@ -595,14 +565,10 @@ export function InventoryProvider({ children }: { children: React.ReactNode }) {
     ]);
     moves.forEach((mv) => logMovement(mv));
 
-    if (purchaseOrderId)
-      setPurchaseOrders((prev) =>
-        prev.map((p) => (p.id === purchaseOrderId ? { ...p, status: "RECEIVED", receivedRef: ref, receivedAt: nowIso() } : p))
-      );
-
     return {
       reference: ref,
       lines: valid.length,
+      batchIds,
       created: created.length,
       toppedUp: Object.keys(topUps).length,
       value: Math.round(value * 100) / 100,
@@ -738,13 +704,12 @@ export function InventoryProvider({ children }: { children: React.ReactNode }) {
   const value: InventoryContextValue = {
     items,
     warehouses,
-    suppliers: inventorySuppliers,
+    suppliers,
     batches,
     movements,
     adjustments,
     counts,
     transfers,
-    purchaseOrders,
     itemById,
     batchById,
     warehouseById,
@@ -765,8 +730,7 @@ export function InventoryProvider({ children }: { children: React.ReactNode }) {
     dispatchTransfer,
     receiveTransfer,
     cancelTransfer,
-    createPurchaseOrders,
-    markPurchaseOrderSent,
+    addSupplier,
     receiveStock,
     setActor,
     addItem,

@@ -308,8 +308,12 @@ export interface Supplier {
   contactPerson: string;
   phone: string;
   address: string;
+  /** Balance owed from before purchase orders were tracked here (opening balance). */
   currentPayable: number;
   totalPurchased: number;
+  /** Default payment terms (days after delivery) for new purchase orders */
+  creditDays?: number;
+  email?: string;
 }
 
 export interface SearchIntelligenceItem {
@@ -512,19 +516,95 @@ export interface StockTransfer {
   lines: StockTransferLine[];
 }
 
-export interface PurchaseOrderDraft {
+/* ------------------------------------------------------------------ */
+/* Purchasing: purchase orders, goods receipts, supplier payments      */
+/* ------------------------------------------------------------------ */
+
+export type PurchaseOrderStatus = 'DRAFT' | 'ORDERED' | 'PARTIALLY_RECEIVED' | 'RECEIVED' | 'CANCELLED';
+
+export interface PurchaseOrderLine {
+  id: string;
+  itemId: string;
+  /** Unit the line is ordered in (snapshot), e.g. "Box" */
+  unitName: string;
+  /** Base units in one of that unit (snapshot), e.g. 240 */
+  factor: number;
+  /** Quantity ordered, in `unitName` */
+  quantity: number;
+  /** Price of ONE `unitName` */
+  rate: number;
+  /** Base units received so far */
+  receivedBase: number;
+}
+
+export interface GoodsReceiptLine {
+  lineId: string;
+  itemId: string;
+  batchId?: string;
+  batchNumber: string;
+  expiryDate: string;
+  /** Base units */
+  quantity: number;
+  /** Billed value of this line */
+  value: number;
+}
+
+/** One delivery (GRN) against a purchase order. */
+export interface GoodsReceipt {
+  id: string;
+  date: string;
+  /** Supplier invoice / challan number */
+  invoiceNo: string;
+  warehouseId: string;
+  receivedBy: string;
+  note?: string;
+  lines: GoodsReceiptLine[];
+}
+
+export interface PurchaseOrder {
   id: string;
   supplierId: string;
+  /** Warehouse the goods are expected at */
+  warehouseId: string;
+  status: PurchaseOrderStatus;
+  orderDate: string;
+  expectedDate: string;
+  /** Days after delivery the bill must be paid */
+  paymentTermsDays: number;
+  /** Supplier quotation / reference */
+  supplierRef?: string;
+  note?: string;
+  lines: PurchaseOrderLine[];
+  receipts: GoodsReceipt[];
+  source: 'MANUAL' | 'REORDER' | 'DIRECT';
+  createdBy: string;
   createdAt: string;
-  /**
-   * `packs` are in the item's purchase unit; `unitsPerPack` snapshots its
-   * conversion so receiving can post the exact base quantity.
-   */
-  lines: { itemId: string; packs: number; unitCost: number; unitName?: string; unitsPerPack?: number }[];
-  status: 'DRAFT' | 'SENT' | 'RECEIVED';
-  /** Goods receipt / supplier invoice the PO was received against. */
-  receivedRef?: string;
-  receivedAt?: string;
+  orderedAt?: string;
+  closedAt?: string;
+  /** Closed before everything arrived */
+  closedShort?: boolean;
+  closeReason?: string;
+  cancelledAt?: string;
+  cancelReason?: string;
+}
+
+export type SupplierPaymentMethod = 'CASH' | 'BANK_TRANSFER' | 'CHEQUE' | 'BKASH' | 'NAGAD';
+
+export interface SupplierPayment {
+  id: string;
+  supplierId: string;
+  /** Order the payment is for; empty = on account (previous balance) */
+  purchaseOrderId?: string;
+  date: string;
+  amount: number;
+  method: SupplierPaymentMethod;
+  /** Financial account the money left from */
+  accountId?: string;
+  /** Cheque no. / transaction id */
+  reference?: string;
+  note?: string;
+  recordedBy: string;
+  recordedAt: string;
 }
 
 /* ------------------------------------------------------------------ */

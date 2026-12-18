@@ -3,15 +3,17 @@
 import React, { Suspense, useMemo, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { CheckCircle2, FileText, PackageCheck, PackagePlus, Phone, Send, ShoppingBag } from "lucide-react";
-import { InventoryItem, PurchaseOrderDraft } from "@/lib/types";
+import { ArrowRight, FileText, PackageCheck, Phone, ShoppingBag } from "lucide-react";
+import { InventoryItem } from "@/lib/types";
 import { formatBase, formatDateTime, formatPacks, plural, suggestedReorderPacks } from "@/lib/inventory";
 import { defaultPurchaseLevel, qtyText } from "@/lib/units";
 import { cn, formatCurrency } from "@/lib/utils";
 import { Badge, Card, CardHeader, EmptyState, btn } from "@/components/ui";
 import { useInventory } from "@/components/inventory/InventoryProvider";
-import { ReceiveStockModal } from "@/components/inventory/ReceiveStockModal";
-import { useAppStore } from "@/lib/store/AppStore";
+import { usePurchases } from "@/components/purchases/PurchaseProvider";
+import { LateTag, PoStatusBadge } from "@/components/purchases/shared";
+import { linePendingBase, poTotals } from "@/lib/purchases";
+import { useRouter } from "next/navigation";
 import { StockStatusBadge } from "@/components/inventory/shared";
 import { UnitQty, UnitQuantityInput, unitQtyToBase } from "@/components/units";
 
@@ -38,11 +40,10 @@ export default function ReorderPage() {
 function ReorderView() {
   const params = useSearchParams();
   const focusItem = params.get("item");
-  const { items, stockByItem, supplierById, itemById, purchaseOrders, createPurchaseOrders, markPurchaseOrderSent, notify } =
-    useInventory();
+  const router = useRouter();
+  const { items, stockByItem, supplierById, itemById, notify } = useInventory();
+  const { purchaseOrders, payments, createDraftsFromReorder } = usePurchases();
 
-  const { can } = useAppStore();
-  const [receivePo, setReceivePo] = useState<PurchaseOrderDraft | null>(null);
   const [showAll, setShowAll] = useState(() => !!focusItem && stockByItem[focusItem]?.status === "IN_STOCK");
 
   const candidates = useMemo(
@@ -66,21 +67,31 @@ function ReorderView() {
     return Object.entries(map).sort(([a], [b]) => (supplierById[a]?.name ?? "").localeCompare(supplierById[b]?.name ?? ""));
   }, [candidates, supplierById]);
 
+  /** Open (draft / ordered / partly received) purchase orders */
+  const openPos = useMemo(
+    () => purchaseOrders.filter((p) => p.status === "DRAFT" || p.status === "ORDERED" || p.status === "PARTIALLY_RECEIVED"),
+    [purchaseOrders]
+  );
+  /** Base units still to arrive per item, and the latest PO they are on */
   const onOrder = useMemo(() => {
-    const map: Record<string, { packs: number; po: string }> = {};
-    for (const po of purchaseOrders.filter((p) => p.status !== "RECEIVED"))
-      for (const l of po.lines) map[l.itemId] = { packs: (map[l.itemId]?.packs ?? 0) + l.packs, po: po.id };
+    const map: Record<string, { base: number; po: string }> = {};
+    for (const po of openPos)
+      for (const l of po.lines) {
+        const pending = linePendingBase(l);
+        if (pending > 0) map[l.itemId] = { base: (map[l.itemId]?.base ?? 0) + pending, po: po.id };
+      }
     return map;
-  }, [purchaseOrders]);
+  }, [openPos]);
 
   const chosen = candidates.filter((i) => selected[i.id] && plan(i).packs > 0);
   const total = chosen.reduce((s, i) => s + plan(i).cost, 0);
   const supplierCount = new Set(chosen.map((i) => i.supplierId)).size;
 
   const create = () => {
-    const ids = createPurchaseOrders(chosen.map((i) => ({ itemId: i.id, packs: plan(i).packs })));
-    notify(`${ids.length} draft purchase ${ids.length === 1 ? "order" : "orders"} created: ${ids.join(", ")}.`);
+    const ids = createDraftsFromReorder(chosen.map((i) => ({ itemId: i.id, packs: plan(i).packs })));
+    notify(`${ids.length} draft purchase ${ids.length === 1 ? "order" : "orders"} created: ${ids.join(", ")}. Review and place ${ids.length === 1 ? "it" : "them"}.`);
     setSelected((s) => ({ ...s, ...Object.fromEntries(chosen.map((i) => [i.id, false])) }));
+    if (ids.length === 1) router.push(`/purchases/${ids[0]}`);
   };
 
   return (
@@ -159,7 +170,7 @@ function ReorderView() {
                                   <StockStatusBadge status={s.status} />
                                   {onOrder[i.id] ? (
                                     <Badge className="border-blue-200 bg-blue-50 text-brand-primary">
-                                      On order: {qtyText(onOrder[i.id].packs, p.level.name)} ({onOrder[i.id].po})
+                                      On order: {formatBase(onOrder[i.id].base, i)} ({onOrder[i.id].po})
                                     </Badge>
                                   ) : (
                                     urgent && <Badge className="border-rose-200 bg-rose-50 text-rose-700">Order today</Badge>
@@ -224,89 +235,53 @@ function ReorderView() {
         )}
       </Card>
 
-      {/* Draft POs */}
+      {/* Open POs */}
       <Card className="overflow-hidden">
         <CardHeader
-          title="Purchase orders from this screen"
-          description="Send to the supplier, then press Receive when the goods arrive to add them to stock."
+          title="Open purchase orders"
+          description="Drafts to place and orders waiting for delivery. Receive and pay from the purchase order."
           actions={
             <Link href="/purchases" className={btn.secondary}>
               <FileText className="size-4" aria-hidden />
-              Purchase entry
+              All purchase orders
             </Link>
           }
         />
-        {purchaseOrders.length === 0 ? (
-          <EmptyState icon={FileText} title="No purchase orders yet" description="Select items above and create a purchase order." />
+        {openPos.length === 0 ? (
+          <EmptyState icon={FileText} title="No open purchase orders" description="Select items above and create a purchase order." />
         ) : (
           <ul className="divide-y divide-slate-100">
-            {purchaseOrders.map((po) => {
+            {openPos.map((po) => {
               const sup = supplierById[po.supplierId];
-              // PO lines are counted in each item's default purchase unit.
-              const value = po.lines.reduce((s, l) => s + l.packs * defaultPurchaseLevel(itemById[l.itemId]).cost, 0);
+              const t = poTotals(po, payments);
               return (
-                <li key={po.id} className="flex flex-col gap-3 px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:px-5">
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <span className="font-mono text-sm font-semibold text-brand-primary">{po.id}</span>
-                      {po.status === "RECEIVED" ? (
-                        <Badge className="border-emerald-200 bg-emerald-50 text-emerald-700">
-                          <PackageCheck className="size-3" aria-hidden />
-                          Received{po.receivedRef ? ` · ${po.receivedRef}` : ""}
-                        </Badge>
-                      ) : po.status === "SENT" ? (
-                        <Badge className="border-blue-200 bg-blue-50 text-brand-primary">
-                          <CheckCircle2 className="size-3" aria-hidden />
-                          Sent
-                        </Badge>
-                      ) : (
-                        <Badge className="border-slate-200 bg-slate-100 text-slate-600">Draft</Badge>
-                      )}
+                <li key={po.id}>
+                  <Link href={`/purchases/${po.id}`} className="group flex flex-col gap-2 px-4 py-3 transition hover:bg-surface/70 sm:flex-row sm:items-center sm:justify-between sm:px-5">
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-mono text-sm font-semibold text-brand-primary">{po.id}</span>
+                        <PoStatusBadge po={po} />
+                        <LateTag days={t.lateDays} />
+                      </div>
+                      <p className="text-sm text-apptext-primary">{sup?.name}</p>
+                      <p className="truncate text-xs text-apptext-secondary">
+                        {po.lines.map((l) => `${itemById[l.itemId]?.name} × ${qtyText(l.quantity, l.unitName)}`).join(" · ")}
+                      </p>
+                      <p className="text-xs text-slate-400">
+                        Ordered {formatDateTime(po.createdAt)} · expected {po.expectedDate}
+                      </p>
                     </div>
-                    <p className="text-sm text-apptext-primary">{sup?.name}</p>
-                    <p className="text-xs text-apptext-secondary">
-                      {po.lines
-                        .map((l) => {
-                          const item = itemById[l.itemId];
-                          const level = defaultPurchaseLevel(item);
-                          return `${item.name} × ${qtyText(l.packs, level.name)} (${formatBase(l.packs * level.factor, item)})`;
-                        })
-                        .join(" · ")}
-                    </p>
-                    <p className="text-xs text-slate-400">{formatDateTime(po.createdAt)}</p>
-                  </div>
-                  <div className="flex items-center gap-3">
-                    <span className="font-semibold tabular-nums text-apptext-primary">{formatCurrency(value)}</span>
-                    {po.status === "DRAFT" && (
-                      <button
-                        className={btn.small}
-                        onClick={() => {
-                          markPurchaseOrderSent(po.id);
-                          notify(`${po.id} marked as sent to ${sup?.name}.`);
-                        }}
-                      >
-                        <Send className="size-3.5" aria-hidden />
-                        Mark sent
-                      </button>
-                    )}
-                    {po.status === "SENT" && can("inventory", "create") && (
-                      <button
-                        className={cn(btn.small, "border-emerald-200 text-emerald-700 hover:bg-emerald-50")}
-                        onClick={() => setReceivePo(po)}
-                      >
-                        <PackagePlus className="size-3.5" aria-hidden />
-                        Receive
-                      </button>
-                    )}
-                  </div>
+                    <span className="flex items-center gap-3">
+                      <span className="font-semibold tabular-nums text-apptext-primary">{formatCurrency(t.ordered)}</span>
+                      <ArrowRight className="size-4 text-slate-400 transition group-hover:translate-x-0.5" aria-hidden />
+                    </span>
+                  </Link>
                 </li>
               );
             })}
           </ul>
         )}
       </Card>
-
-      {receivePo && <ReceiveStockModal purchaseOrder={receivePo} onClose={() => setReceivePo(null)} />}
     </>
   );
 }
