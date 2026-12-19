@@ -30,6 +30,7 @@ import {
 } from "@/lib/inventory";
 import { cn, formatCurrency } from "@/lib/utils";
 import { Badge, Card, EmptyState, FilterPills, SearchInput, StatCard, btn, inputClass } from "@/components/ui";
+import { Pagination, usePagination } from "@/components/ui/pagination";
 import { useInventory } from "@/components/inventory/InventoryProvider";
 import { useAppStore } from "@/lib/store/AppStore";
 import { AdjustStockModal } from "@/components/inventory/AdjustStockModal";
@@ -175,6 +176,8 @@ export default function InventoryOverviewPage() {
       return a.name.localeCompare(b.name);
     });
   }, [items, stockByItem, filter, category, query, sort]);
+
+  const pager = usePagination(rows, { itemLabel: "items", resetKey: [filter, category, query, sort] });
 
   const filters: { id: Filter; label: string; count: number }[] = [
     { id: "ALL", label: "All products", count: counts.ALL },
@@ -326,7 +329,7 @@ export default function InventoryOverviewPage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {rows.map((item) => {
+                {pager.items.map((item) => {
                   const s = stockByItem[item.id];
                   const open = expanded === item.id;
                   const itemBatches = scopedBatches
@@ -534,6 +537,7 @@ export default function InventoryOverviewPage() {
             </table>
           </div>
         )}
+        <Pagination {...pager.props} />
       </Card>
 
       {adjustFor && (

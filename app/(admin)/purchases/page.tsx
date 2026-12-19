@@ -4,16 +4,18 @@ import { FormSelect } from "@/components/ui/select";
 import React, { Suspense, useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { AlertTriangle, ClipboardList, PackagePlus, Plus, Truck, Wallet } from "lucide-react";
-import { PurchaseOrderStatus } from "@/lib/types";
+import { AlertTriangle, CalendarClock, ClipboardList, History, PackageCheck, PackagePlus, Plus, Truck, Wallet } from "lucide-react";
+import { PurchaseOrder, PurchaseOrderStatus } from "@/lib/types";
 import { PURCHASE_TODAY, isOpen, poTotals } from "@/lib/purchases";
 import { formatDay } from "@/lib/inventory";
 import { cn, formatCurrency } from "@/lib/utils";
 import { Card, EmptyState, FilterPills, PageHeader, SearchInput, StatCard, btn, inputClass } from "@/components/ui";
+import { Pagination, usePagination } from "@/components/ui/pagination";
 import { useInventory } from "@/components/inventory/InventoryProvider";
 import { usePurchases } from "@/components/purchases/PurchaseProvider";
 import { useAppStore } from "@/lib/store/AppStore";
 import { ReceiveStockModal } from "@/components/inventory/ReceiveStockModal";
+import { EasyReceiveModal } from "@/components/purchases/EasyReceiveModal";
 import { LateTag, MoneyCell, OverdueTag, PaymentBadge, PoStatusBadge, ReceivedBar } from "@/components/purchases/shared";
 
 type Filter = "ALL" | "OPEN" | "LATE" | "DUE" | PurchaseOrderStatus;
@@ -37,10 +39,20 @@ function PurchaseOrdersView() {
   const [query, setQuery] = useState("");
   const [supplier, setSupplier] = useState(params.get("supplier") ?? "ALL");
   const [directOpen, setDirectOpen] = useState(false);
+  const [receiving, setReceiving] = useState<PurchaseOrder | null>(null);
+  const canReceive = can("purchases", "create");
 
   const rows = useMemo(
     () => purchaseOrders.map((po) => ({ po, t: poTotals(po, payments) })),
     [purchaseOrders, payments]
+  );
+
+  const waiting = useMemo(
+    () =>
+      rows
+        .filter(({ po }) => isOpen(po))
+        .sort((a, b) => b.t.lateDays - a.t.lateDays || a.po.expectedDate.localeCompare(b.po.expectedDate)),
+    [rows]
   );
 
   /* ---------- KPIs ---------- */
@@ -100,6 +112,9 @@ function PurchaseOrdersView() {
       .sort((a, b) => b.po.orderDate.localeCompare(a.po.orderDate) || b.po.id.localeCompare(a.po.id));
   }, [rows, filter, supplier, query, supplierById, itemById]);
 
+  const waitingPager = usePagination(waiting, { itemLabel: "orders waiting" });
+  const pager = usePagination(visible, { itemLabel: "purchase orders", resetKey: [filter, supplier, query] });
+
   const filters: { id: Filter; label: string; count: number }[] = [
     { id: "ALL", label: "All", count: counts.ALL },
     { id: "DRAFT", label: "Draft", count: counts.DRAFT },
@@ -117,6 +132,10 @@ function PurchaseOrdersView() {
         description="Order from suppliers, receive deliveries into stock and track what you have paid and still owe."
         actions={
           <>
+            <Link href="/purchases/history" className={btn.secondary}>
+              <History className="size-4" aria-hidden />
+              Purchase history
+            </Link>
             {can("purchases", "create") && (
               <button className={btn.secondary} onClick={() => setDirectOpen(true)}>
                 <PackagePlus className="size-4" aria-hidden />
@@ -126,7 +145,7 @@ function PurchaseOrdersView() {
             {can("purchases", "create") && (
               <Link href="/purchases/new" className={btn.primary}>
                 <Plus className="size-4" aria-hidden />
-                New purchase order
+                New purchase
               </Link>
             )}
           </>
@@ -163,6 +182,60 @@ function PurchaseOrdersView() {
         />
         <StatCard label="Paid this month" value={formatCurrency(kpi.paidThisMonth)} hint="All supplier payments" icon={ClipboardList} tone="slate" />
       </div>
+
+      {waiting.length > 0 && (
+        <section className="rounded-2xl border border-sky-100 bg-sky-50/70 p-4 sm:p-5">
+          <div className="mb-3 flex flex-wrap items-end justify-between gap-2">
+            <div>
+              <h2 className="text-lg font-semibold text-apptext-primary">Waiting to receive</h2>
+              <p className="text-sm text-apptext-secondary">When the goods arrive, press “Mark as received”. The stock goes straight into inventory.</p>
+            </div>
+            <span className="rounded-full bg-white px-3 py-1 text-sm font-medium text-sky-800 shadow-sm">
+              {waiting.length} {waiting.length === 1 ? "order" : "orders"}
+            </span>
+          </div>
+          <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+            {waitingPager.items.map(({ po, t }) => {
+              const names = po.lines.map((l) => itemById[l.itemId]?.name ?? l.itemId);
+              return (
+                <div key={po.id} className={cn("flex flex-col rounded-xl border bg-white p-4 shadow-sm", t.lateDays > 0 ? "border-rose-200" : "border-slate-200/80")}>
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="truncate font-semibold text-apptext-primary">{supplierById[po.supplierId]?.name ?? "No supplier"}</p>
+                      <Link href={`/purchases/${po.id}`} className="font-mono text-xs text-brand-primary hover:underline">
+                        {po.id}
+                      </Link>
+                    </div>
+                    <PoStatusBadge po={po} />
+                  </div>
+                  <p className="mt-2 line-clamp-2 text-sm text-apptext-secondary">
+                    {names.slice(0, 3).join(", ")}
+                    {names.length > 3 && ` +${names.length - 3} more`}
+                  </p>
+                  <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-apptext-secondary">
+                    <span className="inline-flex items-center gap-1">
+                      <CalendarClock className="size-3.5" aria-hidden />
+                      Expected {formatDay(po.expectedDate)}
+                    </span>
+                    <LateTag days={t.lateDays} />
+                  </div>
+                  {po.status === "PARTIALLY_RECEIVED" && <ReceivedBar pct={t.receivedPct} className="mt-2" />}
+                  <div className="mt-auto flex items-center justify-between gap-2 pt-3">
+                    <span className="text-lg font-bold tabular-nums text-apptext-primary">{formatCurrency(t.ordered)}</span>
+                    {canReceive && (
+                      <button className={cn(btn.success, "h-10")} onClick={() => setReceiving(po)}>
+                        <PackageCheck className="size-4" aria-hidden />
+                        Mark as received
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+          <Pagination {...waitingPager.props} className="mt-3 rounded-xl border border-sky-100 bg-white" />
+        </section>
+      )}
 
       <Card className="overflow-hidden">
         <div className="space-y-3 border-b border-slate-200 p-3 sm:p-4">
@@ -221,7 +294,7 @@ function PurchaseOrdersView() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {visible.map(({ po, t }) => (
+                {pager.items.map(({ po, t }) => (
                   <tr
                     key={po.id}
                     onClick={() => router.push(`/purchases/${po.id}`)}
@@ -254,7 +327,21 @@ function PurchaseOrdersView() {
                       {po.status === "DRAFT" || po.status === "CANCELLED" ? <span className="text-xs text-slate-400">—</span> : <ReceivedBar pct={t.receivedPct} />}
                     </td>
                     <td className="px-3 py-3">
-                      <PoStatusBadge po={po} />
+                      <div className="flex flex-col items-start gap-1.5">
+                        <PoStatusBadge po={po} />
+                        {canReceive && isOpen(po) && (
+                          <button
+                            className={cn(btn.small, "border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100")}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setReceiving(po);
+                            }}
+                          >
+                            <PackageCheck className="size-3.5" aria-hidden />
+                            Receive
+                          </button>
+                        )}
+                      </div>
                     </td>
                     <td className="px-3 py-3">
                       <div className="flex flex-col items-start gap-1">
@@ -271,7 +358,10 @@ function PurchaseOrdersView() {
             </table>
           </div>
         )}
+        <Pagination {...pager.props} />
       </Card>
+
+      {receiving && <EasyReceiveModal po={receiving} onClose={() => setReceiving(null)} />}
 
       {directOpen && (
         <ReceiveStockModal onClose={() => setDirectOpen(false)} onReceived={({ poId }) => router.push(`/purchases/${poId}`)} />

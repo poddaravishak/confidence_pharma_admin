@@ -13,6 +13,7 @@ import { useInventory } from "@/components/inventory/InventoryProvider";
 import { usePurchases } from "@/components/purchases/PurchaseProvider";
 import { useAppStore } from "@/lib/store/AppStore";
 import { LateTag, OverdueTag, PaymentBadge, PoStatusBadge, RecordPaymentModal } from "@/components/purchases/shared";
+import { Pagination, usePagination } from "@/components/ui/pagination";
 
 type Tab = "ORDERS" | "PAYMENTS" | "STATEMENT";
 
@@ -37,6 +38,9 @@ export default function SupplierDetailPage() {
   const ownPayments = useMemo(() => payments.filter((p) => p.supplierId === id).sort((a, b) => b.date.localeCompare(a.date)), [payments, id]);
   const sum = useMemo(() => (supplier ? supplierSummary(supplier, purchaseOrders, payments) : null), [supplier, purchaseOrders, payments]);
   const ledger = useMemo(() => (supplier ? supplierLedger(supplier, purchaseOrders, payments) : []), [supplier, purchaseOrders, payments]);
+  const orderPager = usePagination(orders, { itemLabel: "purchase orders" });
+  const paymentPager = usePagination(ownPayments, { itemLabel: "payments" });
+  const ledgerPager = usePagination(ledger, { itemLabel: "entries" });
 
   if (!supplier || !sum)
     return (
@@ -136,7 +140,7 @@ export default function SupplierDetailPage() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
-                    {orders.map(({ po, t }) => (
+                    {orderPager.items.map(({ po, t }) => (
                       <tr key={po.id} onClick={() => router.push(`/purchases/${po.id}`)} className="cursor-pointer align-top transition hover:bg-surface/70">
                         <td className="px-4 py-3">
                           <Link href={`/purchases/${po.id}`} onClick={(e) => e.stopPropagation()} className="font-mono font-semibold text-brand-primary hover:underline">
@@ -177,6 +181,7 @@ export default function SupplierDetailPage() {
                     ))}
                   </tbody>
                 </table>
+                <Pagination {...orderPager.props} />
               </div>
             ))}
 
@@ -196,7 +201,7 @@ export default function SupplierDetailPage() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
-                    {ownPayments.map((p) => (
+                    {paymentPager.items.map((p) => (
                       <tr key={p.id} className="align-top">
                         <td className="px-4 py-3">
                           <p className="font-mono text-xs font-semibold text-apptext-primary">{p.id}</p>
@@ -224,6 +229,7 @@ export default function SupplierDetailPage() {
                     ))}
                   </tbody>
                 </table>
+                <Pagination {...paymentPager.props} />
               </div>
             ))}
 
@@ -241,7 +247,7 @@ export default function SupplierDetailPage() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {ledger.map((r) => (
+                  {ledgerPager.items.map((r) => (
                     <tr key={r.key} className={cn(r.kind === "OPENING" && "bg-surface/60")}>
                       <td className="whitespace-nowrap px-4 py-2.5 text-xs text-apptext-secondary">{r.kind === "OPENING" ? "—" : formatDay(r.date)}</td>
                       <td className="px-3 py-2.5 text-apptext-primary">{r.description}</td>
@@ -273,6 +279,7 @@ export default function SupplierDetailPage() {
                   </tr>
                 </tfoot>
               </table>
+              <Pagination {...ledgerPager.props} />
             </div>
           )}
         </Card>

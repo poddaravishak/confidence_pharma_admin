@@ -1532,10 +1532,14 @@ function InventorySection({
         <Field label="Maximum stock" error={errorFor("maxStock")} hint={inPacks(draft.maxStock) ?? "Reorders will not go above this."}>
           {(id) => <NumberInput id={id} value={draft.maxStock} onChange={(v) => set({ maxStock: v })} suffix={plural(base, 2).toLowerCase()} invalid={!!errorFor("maxStock")} />}
         </Field>
-        <Field label={req("Preferred supplier")} error={errorFor("supplierId")}>
+        <Field
+          label="Preferred supplier"
+          error={errorFor("supplierId")}
+          hint={draft.supplierId ? "Used for reorders and new purchase orders." : "Optional. Leave empty for stock you already have in-house."}
+        >
           {(id) => (
             <FormSelect id={id} value={draft.supplierId} onChange={(e) => set({ supplierId: e.target.value })} className={cn(inputClass, errorFor("supplierId") && errorRing)}>
-              <option value="">Select supplier…</option>
+              <option value="">No supplier (in-house stock)</option>
               {suppliers.map((s) => (
                 <option key={s.id} value={s.id}>
                   {s.name}
@@ -1622,7 +1626,7 @@ function OpeningSection({
       step={6}
       icon={PackagePlus}
       title="Opening stock"
-      description="Optional. Creates the first batch and an opening-stock movement in inventory."
+      description="Optional. Creates the first batch and an opening-stock movement in inventory, and shows in Purchase history as in-house stock."
     >
       <Switch
         checked={draft.openingEnabled}

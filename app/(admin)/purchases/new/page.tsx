@@ -4,7 +4,7 @@ import React, { Suspense } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { PageHeader } from "@/components/ui";
-import { PurchaseOrderForm } from "@/components/purchases/PurchaseOrderForm";
+import { EasyPurchaseOrder } from "@/components/purchases/EasyPurchaseOrder";
 
 export default function NewPurchaseOrderPage() {
   return (
@@ -17,17 +17,17 @@ export default function NewPurchaseOrderPage() {
 function NewPurchaseOrder() {
   const supplier = useSearchParams().get("supplier") ?? undefined;
   return (
-    <div className="space-y-5">
+    <div className="mx-auto max-w-4xl space-y-5">
       <PageHeader
         breadcrumb={
           <Link href="/purchases" className="hover:text-brand-primary">
             Purchase orders
           </Link>
         }
-        title="New purchase order"
-        description="Save as draft to finish later, or place it once the supplier has confirmed the rates."
+        title="New purchase"
+        description="Three easy steps: choose the supplier, add medicines, place the order."
       />
-      <PurchaseOrderForm initialSupplierId={supplier} />
+      <EasyPurchaseOrder initialSupplierId={supplier} />
     </div>
   );
 }

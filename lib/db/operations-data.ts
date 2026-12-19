@@ -698,7 +698,7 @@ export const demoNotifications: AppNotification[] = [
   { id: "n-05", title: "Customer return request", body: "City Care Clinic asks to return 2 boxes of Accu-Chek strips (quality issue).", at: "2026-11-04T15:30:00+06:00", module: "returns", href: "/returns", tone: "info", read: false },
   { id: "n-06", title: "Adjustment needs approval", body: "Write-off of Dengue NS1 kits is above ৳10,000.", at: "2026-11-04T14:00:00+06:00", module: "inventory", href: "/inventory/adjustments", tone: "warning", read: true },
   { id: "n-07", title: "KYC submitted", body: "Al-Madina Community Clinic uploaded its drug licence.", at: "2026-11-04T12:10:00+06:00", module: "customers", href: "/customers", tone: "info", read: true },
-  { id: "n-08", title: "Rider cash shortage", body: "Mohammad Biplob settled ৳200 short on 4 Nov.", at: "2026-11-04T18:40:00+06:00", module: "delivery", href: "/delivery", tone: "danger", read: true },
+  { id: "n-08", title: "Rider cash shortage", body: "Mohammad Biplob settled ৳200 short on 4 Nov.", at: "2026-11-04T18:40:00+06:00", module: "delivery", href: "/riders?tab=settlement", tone: "danger", read: true },
   { id: "n-09", title: "Stock below reorder level", body: "Fexo 120mg is out of stock. Draft a purchase order.", at: "2026-11-04T09:00:00+06:00", module: "inventory", href: "/inventory/reorder", tone: "danger", read: true },
   { id: "n-10", title: "Supplier payment due", body: "Beximco depot payable of ৳1,85,000 is due on 8 Nov.", at: "2026-11-03T10:00:00+06:00", module: "suppliers", href: "/suppliers", tone: "info", read: true },
 ];

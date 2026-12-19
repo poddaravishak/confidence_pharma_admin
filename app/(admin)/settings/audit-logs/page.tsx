@@ -8,9 +8,9 @@ import { formatDateTime } from "@/lib/inventory";
 import { useAppStore } from "@/lib/store/AppStore";
 import { cn } from "@/lib/utils";
 import { Badge, Card, EmptyState, SearchInput, btn, inputClass } from "@/components/ui";
+import { Pagination, usePagination } from "@/components/ui/pagination";
 import { SettingsHeader } from "@/components/settings/shared";
 
-const PAGE = 50;
 
 const MODULE_TONE: Record<string, string> = {
   ORDERS: "border-sky-200 bg-sky-50 text-sky-700",
@@ -44,7 +44,6 @@ export default function AuditLogsPage() {
   const { auditLogs, can, notify, logAudit } = useAppStore();
   const [query, setQuery] = useState("");
   const [module, setModule] = useState("ALL");
-  const [limit, setLimit] = useState(PAGE);
 
   const modules = useMemo(() => Array.from(new Set(auditLogs.map((l) => l.module))).sort(), [auditLogs]);
 
@@ -59,7 +58,8 @@ export default function AuditLogsPage() {
       .sort((a, b) => b.timestamp.localeCompare(a.timestamp));
   }, [auditLogs, module, query]);
 
-  const visible = rows.slice(0, limit);
+  const pager = usePagination(rows, { itemLabel: "entries", resetKey: [module, query] });
+  const visible = pager.items;
 
   const exportCsv = () => {
     downloadCsv(rows);
@@ -93,7 +93,6 @@ export default function AuditLogsPage() {
             value={query}
             onChange={(v) => {
               setQuery(v);
-              setLimit(PAGE);
             }}
             placeholder="Search action, details or person"
             className="flex-1"
@@ -103,7 +102,6 @@ export default function AuditLogsPage() {
             value={module}
             onChange={(e) => {
               setModule(e.target.value);
-              setLimit(PAGE);
             }}
             className={cn(inputClass, "sm:w-52")}
           >
@@ -164,16 +162,7 @@ export default function AuditLogsPage() {
               ))}
             </ul>
 
-            <div className="flex flex-col items-center gap-2 border-t border-slate-100 px-4 py-3 text-xs text-apptext-secondary sm:flex-row sm:justify-between">
-              <span className="tabular-nums">
-                Showing {visible.length} of {rows.length}
-              </span>
-              {visible.length < rows.length && (
-                <button className={btn.small} onClick={() => setLimit((n) => n + PAGE)}>
-                  Show {Math.min(PAGE, rows.length - visible.length)} more
-                </button>
-              )}
-            </div>
+            <Pagination {...pager.props} />
           </>
         )}
       </Card>

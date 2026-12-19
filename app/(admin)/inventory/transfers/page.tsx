@@ -9,6 +9,7 @@ import { cn, formatCurrency } from "@/lib/utils";
 import { Badge, Card, CardHeader, EmptyState, Field, FilterPills, Modal, btn, inputClass } from "@/components/ui";
 import { useInventory } from "@/components/inventory/InventoryProvider";
 import { UnitQty, UnitQuantityInput, unitQtyToBase } from "@/components/units";
+import { Pagination, usePagination } from "@/components/ui/pagination";
 
 /** A transfer line being edited: quantity in any unit, converted to base units on submit. */
 interface DraftLine {
@@ -51,6 +52,7 @@ export default function TransfersPage() {
   );
   const isOpen = (t: StockTransfer) => t.status === "REQUESTED" || t.status === "IN_TRANSIT";
   const rows = scoped.filter((t) => (view === "ALL" ? true : view === "OPEN" ? isOpen(t) : t.status === view));
+  const pager = usePagination(rows, { itemLabel: "transfers", resetKey: [view, warehouseFilter] });
   const count = (v: View) => scoped.filter((t) => (v === "ALL" ? true : v === "OPEN" ? isOpen(t) : t.status === v)).length;
 
   return (
@@ -127,7 +129,7 @@ export default function TransfersPage() {
           <EmptyState icon={Truck} title="No transfers" description="Nothing matches this filter." />
         ) : (
           <ul className="divide-y divide-slate-100">
-            {rows.map((t) => (
+            {pager.items.map((t) => (
               <TransferRow
                 key={t.id}
                 transfer={t}
@@ -138,6 +140,7 @@ export default function TransfersPage() {
             ))}
           </ul>
         )}
+        <Pagination {...pager.props} />
       </Card>
 
       {showNew && <NewTransferModal onClose={() => setShowNew(false)} />}

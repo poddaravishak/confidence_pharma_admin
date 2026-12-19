@@ -10,6 +10,7 @@ import { useInventory } from "@/components/inventory/InventoryProvider";
 import { useAppStore } from "@/lib/store/AppStore";
 import { useCatalog } from "@/components/catalog/CatalogProvider";
 import { CatalogNav, InlineSwitch } from "@/components/catalog/shared";
+import { Pagination, usePagination } from "@/components/ui/pagination";
 
 const KIND_META: Record<UnitKind, { label: string; hint: string; badge: string }> = {
   BASE: { label: "Base unit", hint: "Counted in stock (Tablet, Vial)", badge: "bg-brand-light text-brand-primary border-brand-primary/20" },
@@ -25,6 +26,9 @@ export default function UnitsPage() {
   const { units, dosageForms, counts, saveUnit, toggleUnit, deleteUnit, saveDosageForm, toggleDosageForm, deleteDosageForm } = useCatalog();
   const [unitEdit, setUnitEdit] = useState<{ value: CatalogUnit; isNew: boolean } | null>(null);
   const [formEdit, setFormEdit] = useState<{ value: DosageForm; isNew: boolean } | null>(null);
+
+  const unitPager = usePagination(units, { itemLabel: "units" });
+  const formPager = usePagination(dosageForms, { itemLabel: "dosage forms" });
 
   const canCreate = can("catalog", "create");
   const canEdit = can("catalog", "edit");
@@ -88,7 +92,7 @@ export default function UnitsPage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {units.map((u) => (
+                {unitPager.items.map((u) => (
                   <tr key={u.id} className={cn(!u.isActive && "opacity-60")}>
                     <td className="px-4 py-2.5">
                       <p className="font-medium text-apptext-primary">{u.name}</p>
@@ -123,6 +127,7 @@ export default function UnitsPage() {
               </tbody>
             </table>
           </div>
+          <Pagination {...unitPager.props} />
         </Card>
 
         <Card className="overflow-hidden">
@@ -160,7 +165,7 @@ export default function UnitsPage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {dosageForms.map((d) => (
+                {formPager.items.map((d) => (
                   <tr key={d.id} className={cn(!d.isActive && "opacity-60")}>
                     <td className="px-4 py-2.5">
                       <p className="font-medium text-apptext-primary">{d.name}</p>
@@ -192,6 +197,7 @@ export default function UnitsPage() {
               </tbody>
             </table>
           </div>
+          <Pagination {...formPager.props} />
         </Card>
       </div>
 

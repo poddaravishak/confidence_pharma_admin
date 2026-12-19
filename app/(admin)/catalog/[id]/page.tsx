@@ -45,6 +45,7 @@ import { availableIn, conversionChain, defaultSaleLevel, formatQty, qtyText, uni
 import { packUnitOf } from "@/components/orders/shared";
 import { ConversionLadder, UnitConverter } from "@/components/units";
 import { tierDiscountPct, tierRangeLabel, tierTable, tierUnitPrice } from "@/lib/pricing";
+import { Pagination, usePagination } from "@/components/ui/pagination";
 
 type Tab = "overview" | "stock" | "movements" | "sales";
 
@@ -64,6 +65,7 @@ export default function ProductDetailPage() {
     () => movements.filter((m) => m.itemId === id).sort((a, b) => b.date.localeCompare(a.date)),
     [movements, id]
   );
+  const movePager = usePagination(itemMoves, { itemLabel: "movements" });
   const stock = useMemo(() => (item ? computeItemStock(item, batches) : null), [item, batches]);
 
   const sales = useMemo(() => {
@@ -255,7 +257,7 @@ export default function ProductDetailPage() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {itemMoves.map((m) => {
+                  {movePager.items.map((m) => {
                     const meta = MOVEMENT_META[m.type];
                     const b = batches.find((x) => x.id === m.batchId);
                     return (
@@ -286,6 +288,7 @@ export default function ProductDetailPage() {
               </table>
             </div>
           )}
+          <Pagination {...movePager.props} />
           <div className="border-t border-slate-100 px-4 py-2.5 text-right">
             <Link href={`/inventory/movements?item=${item.id}`} className="text-sm font-medium text-brand-blue hover:underline">
               Open in stock movements
@@ -681,6 +684,7 @@ function SalesTab({
   item: ReturnType<typeof useCatalog>["products"][number];
   totals: { units: number; revenue: number; cogs: number; packs: number };
 }) {
+  const salesPager = usePagination(sales, { itemLabel: "orders" });
   const months = useMemo(() => {
     const end = new Date(`${DEMO_TODAY}T00:00:00Z`);
     const list: { key: string; label: string; revenue: number; packs: number }[] = [];
@@ -759,7 +763,7 @@ function SalesTab({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {sales.map((s) => {
+              {salesPager.items.map((s) => {
                 const meta = ORDER_STATUS_META[s.order.orderStatus];
                 return (
                   <tr key={s.key} className={cn(s.packs === 0 && "text-slate-400")}>
@@ -784,6 +788,7 @@ function SalesTab({
             </tbody>
           </table>
         </div>
+        <Pagination {...salesPager.props} />
       </Card>
     </div>
   );

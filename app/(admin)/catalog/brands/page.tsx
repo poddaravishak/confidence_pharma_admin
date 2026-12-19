@@ -5,6 +5,7 @@ import { Building2, Globe2, Pencil, Plus, Trash2 } from "lucide-react";
 import { CatalogBrand } from "@/lib/db/catalog-data";
 import { cn } from "@/lib/utils";
 import { Card, EmptyState, Field, FilterPills, Modal, PageHeader, SearchInput, StatCard, Switch, btn, inputClass } from "@/components/ui";
+import { Pagination, usePagination } from "@/components/ui/pagination";
 import { useInventory } from "@/components/inventory/InventoryProvider";
 import { useAppStore } from "@/lib/store/AppStore";
 import { useCatalog } from "@/components/catalog/CatalogProvider";
@@ -32,6 +33,8 @@ export default function BrandsPage() {
       .filter((b) => !q || [b.name, b.countryOfOrigin, b.headquarters, b.dgdaLicenseNo, b.skuPrefix].some((f) => f?.toLowerCase().includes(q)))
       .sort((a, b) => a.name.localeCompare(b.name));
   }, [brands, query, origin]);
+
+  const pager = usePagination(rows, { itemLabel: "brands", resetKey: [query, origin] });
 
   const remove = (b: CatalogBrand) => {
     const n = counts.brand[b.name] ?? 0;
@@ -120,7 +123,7 @@ export default function BrandsPage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {rows.map((b) => {
+                {pager.items.map((b) => {
                   const n = counts.brand[b.name] ?? 0;
                   return (
                     <tr key={b.id} className={cn("transition hover:bg-surface/60", !b.isActive && "opacity-60")}>
@@ -177,6 +180,7 @@ export default function BrandsPage() {
             </table>
           </div>
         )}
+        <Pagination {...pager.props} />
       </Card>
 
       {editing && (

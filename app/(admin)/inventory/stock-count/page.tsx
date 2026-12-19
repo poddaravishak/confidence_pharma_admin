@@ -9,6 +9,7 @@ import { cn, formatCurrency } from "@/lib/utils";
 import { Badge, Card, CardHeader, EmptyState, Field, Modal, btn, inputClass } from "@/components/ui";
 import { useInventory } from "@/components/inventory/InventoryProvider";
 import { LevelCounts, PackCounter, QtyBreakdown, countsFromBase } from "@/components/units";
+import { Pagination, usePagination } from "@/components/ui/pagination";
 
 function useCountSummary(count: StockCount | undefined) {
   const { batchById } = useInventory();
@@ -38,6 +39,7 @@ export default function StockCountPage() {
   );
   const [showNew, setShowNew] = useState(false);
   const selected = visible.find((c) => c.id === selectedId) ?? visible[0];
+  const pager = usePagination(visible, { itemLabel: "counts", resetKey: [warehouseFilter] });
 
   return (
     <>
@@ -57,11 +59,12 @@ export default function StockCountPage() {
             <EmptyState icon={ClipboardList} title="No counts yet" description="Start a count for a warehouse or category." />
           ) : (
             <ul className="divide-y divide-slate-100">
-              {visible.map((c) => (
+              {pager.items.map((c) => (
                 <SessionRow key={c.id} count={c} active={selected?.id === c.id} onSelect={() => setSelectedId(c.id)} />
               ))}
             </ul>
           )}
+          <Pagination {...pager.props} className="sm:flex-col sm:items-start sm:px-4" />
         </Card>
 
         {/* Detail */}
@@ -123,6 +126,7 @@ function CountDetail({ count }: { count: StockCount }) {
   const [blind, setBlind] = useState(false);
   const [confirm, setConfirm] = useState(false);
   const done = count.status === "COMPLETED";
+  const linePager = usePagination(count.lines, { itemLabel: "lines" });
 
   const fillRemaining = () => {
     count.lines.forEach((l) => l.countedQuantity === null && setCountedQuantity(count.id, l.batchId, l.systemQuantity));
@@ -187,7 +191,7 @@ function CountDetail({ count }: { count: StockCount }) {
         {!blind && <span className="text-right">Variance</span>}
       </div>
       <ul className="divide-y divide-slate-100">
-        {count.lines.map((l) => {
+        {linePager.items.map((l) => {
           const batch = batchById[l.batchId];
           return (
             <CountLineRow
@@ -202,6 +206,7 @@ function CountDetail({ count }: { count: StockCount }) {
           );
         })}
       </ul>
+      <Pagination {...linePager.props} />
 
       {!done && (
         <div className="flex flex-col gap-2 border-t border-slate-100 px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:px-5">

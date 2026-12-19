@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState } from "react";
+import { Pagination, usePagination } from "@/components/ui/pagination";
 import { mockCustomers } from "@/lib/db/mock-data";
 import { Customer, VerificationStatus } from "@/lib/types";
 import { formatCurrency, formatDate } from "@/lib/utils";
@@ -31,6 +32,7 @@ export default function CustomersPage() {
   const filtered = customers.filter(
     (c) => statusFilter === "ALL" || c.verificationStatus === statusFilter
   );
+  const pager = usePagination(filtered, { itemLabel: "customers", resetKey: [statusFilter] });
 
   const handleApprove = (id: string) => {
     setCustomers((prev) =>
@@ -153,7 +155,7 @@ export default function CustomersPage() {
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100">
-            {filtered.map((cust) => (
+            {pager.items.map((cust) => (
               <tr key={cust.id} className="hover:bg-surface/80 transition">
                 <td className="py-3.5 px-4">
                   <p className="font-bold text-apptext-primary">{cust.businessName}</p>
@@ -209,6 +211,7 @@ export default function CustomersPage() {
             ))}
           </tbody>
         </table>
+        <Pagination {...pager.props} />
       </div>
 
       {/* KYC Inspector Modal */}

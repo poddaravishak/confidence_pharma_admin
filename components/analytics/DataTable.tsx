@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useMemo, useState } from "react";
+import { Pagination, usePagination } from "@/components/ui/pagination";
 import { ArrowDown, ArrowUp, ChevronsUpDown, Download } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { btn } from "@/components/ui";
@@ -57,6 +58,7 @@ export function DataTable<T>({
   footer,
   emptyText = "No rows for this period",
   maxHeight,
+  pageSize = 10,
 }: {
   columns: Column<T>[];
   rows: T[];
@@ -69,6 +71,8 @@ export function DataTable<T>({
   footer?: React.ReactNode;
   emptyText?: string;
   maxHeight?: number;
+  /** Rows per page. Ignored when maxHeight is set (that table scrolls instead); 0 turns paging off. */
+  pageSize?: number;
 }) {
   const [sort, setSort] = useState<{ key: string; dir: "asc" | "desc" }>(initialSort ?? { key: columns[0]?.key ?? "", dir: "asc" });
 
@@ -83,6 +87,10 @@ export function DataTable<T>({
       return String(va).localeCompare(String(vb)) * dir;
     });
   }, [rows, columns, sort]);
+
+  const paged = !maxHeight && pageSize > 0;
+  const pager = usePagination(sorted, { pageSize: pageSize || 10, resetKey: [sort, rows.length] });
+  const shown = paged ? pager.items : sorted;
 
   const toggle = (key: string) =>
     setSort((s) => (s.key === key ? { key, dir: s.dir === "asc" ? "desc" : "asc" } : { key, dir: "desc" }));
@@ -148,7 +156,7 @@ export function DataTable<T>({
                 </td>
               </tr>
             ) : (
-              sorted.map((r) => (
+              shown.map((r) => (
                 <tr key={rowKey(r)} className="hover:bg-surface/70">
                   {columns.map((c) => (
                     <td
@@ -169,6 +177,7 @@ export function DataTable<T>({
           {footer && <tfoot className="border-t border-slate-200 bg-surface/60 font-semibold">{footer}</tfoot>}
         </table>
       </div>
+      {paged && <Pagination {...pager.props} />}
     </div>
   );
 }

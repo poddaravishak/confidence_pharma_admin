@@ -651,7 +651,7 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
       `${rider.name}: cash ${formatCurrency(input.cashReceived)} of ${formatCurrency(cashExpected)}, goods ${goodsReceived} of ${goodsExpected} pack(s).${balanced ? "" : " SHORTAGE flagged."}`
     );
     if (!balanced) {
-      pushNotification({ title: "Rider settlement shortage", body: `${rider.name} settled with a shortage. Review ${settlement.settlementNumber}.`, module: "delivery", href: "/delivery?tab=settlement", tone: "danger" });
+      pushNotification({ title: "Rider settlement shortage", body: `${rider.name} settled with a shortage. Review ${settlement.settlementNumber}.`, module: "delivery", href: "/riders?tab=settlement", tone: "danger" });
     }
     notify(
       balanced

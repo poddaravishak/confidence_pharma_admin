@@ -21,6 +21,7 @@ import { useAppStore } from "@/lib/store/AppStore";
 import { useInventory } from "@/components/inventory/InventoryProvider";
 import { cn } from "@/lib/utils";
 import { Badge, Card, EmptyState, Field, FilterPills, Modal, SearchInput, StatCard, btn, inputClass } from "@/components/ui";
+import { Pagination, usePagination } from "@/components/ui/pagination";
 import { Avatar, MenuItem, RowMenu, SettingsHeader } from "@/components/settings/shared";
 
 type StatusFilter = "ALL" | StaffStatus;
@@ -72,6 +73,8 @@ export default function UsersPage() {
       return [u.name, u.email, u.phone, u.designation, roleById[u.roleId]?.name ?? ""].some((f) => f.toLowerCase().includes(q));
     });
   }, [users, status, roleFilter, query, roleById]);
+
+  const pager = usePagination(rows, { itemLabel: "users", resetKey: [status, roleFilter, query] });
 
   const count = (s: StatusFilter) => (s === "ALL" ? users.length : users.filter((u) => u.status === s).length);
 
@@ -211,7 +214,7 @@ export default function UsersPage() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {rows.map((u) => {
+                  {pager.items.map((u) => {
                     const role = roleById[u.roleId];
                     return (
                       <tr key={u.id} className={cn("align-middle", u.status === "INACTIVE" && "bg-slate-50/60 text-slate-500")}>
@@ -257,7 +260,7 @@ export default function UsersPage() {
 
             {/* Mobile cards */}
             <ul className="divide-y divide-slate-100 md:hidden">
-              {rows.map((u) => {
+              {pager.items.map((u) => {
                 const role = roleById[u.roleId];
                 return (
                   <li key={u.id} className="flex gap-3 px-4 py-3.5">
@@ -290,6 +293,7 @@ export default function UsersPage() {
                 );
               })}
             </ul>
+            <Pagination {...pager.props} />
           </>
         )}
       </Card>

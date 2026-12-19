@@ -3,10 +3,12 @@
 import React from "react";
 import { mockSearchIntelligence } from "@/lib/db/mock-data";
 import { Search, Sparkles, AlertTriangle, TrendingUp, Download } from "lucide-react";
+import { Pagination, usePagination } from "@/components/ui/pagination";
 
 export default function SearchAnalyticsPage() {
   const zeroResultList = mockSearchIntelligence.filter((s) => s.isZeroResult);
   const popularList = mockSearchIntelligence.filter((s) => !s.isZeroResult);
+  const pager = usePagination(zeroResultList, { itemLabel: "searches" });
 
   return (
     <div className="space-y-6">
@@ -75,7 +77,7 @@ export default function SearchAnalyticsPage() {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-50">
-              {zeroResultList.map((item, idx) => (
+              {pager.items.map((item, idx) => (
                 <tr key={idx} className="hover:bg-slate-50/60 transition">
                   <td className="py-3 font-bold text-slate-900">{item.query}</td>
                   <td className="py-3 font-mono font-bold text-slate-700">
@@ -107,6 +109,7 @@ export default function SearchAnalyticsPage() {
               ))}
             </tbody>
           </table>
+          <Pagination {...pager.props} className="px-0 sm:px-0" />
         </div>
       </div>
     </div>

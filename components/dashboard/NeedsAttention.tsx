@@ -122,7 +122,7 @@ export function NeedsAttention() {
         count: inTransit.length,
         title: `${inTransit.length === 1 ? "return" : "returns"} in rider custody`,
         detail: "Collect at end-of-day settlement",
-        href: "/delivery",
+        href: "/riders?tab=custody",
         priority: 50,
       });
     const cashRiders = riders.filter((r) => r.cashInHand > 0);
@@ -135,7 +135,7 @@ export function NeedsAttention() {
         count: cashRiders.length,
         title: `${cashRiders.length === 1 ? "rider" : "riders"} with cash to settle`,
         detail: `${taka(cashRiders.reduce((n, r) => n + r.cashInHand, 0))} in hand`,
-        href: "/delivery",
+        href: "/riders?tab=settlement",
         priority: 65,
       });
     const pendingAdj = adjustments.filter((a) => a.status === "PENDING");

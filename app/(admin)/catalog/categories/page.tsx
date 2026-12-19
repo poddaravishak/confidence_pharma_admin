@@ -5,6 +5,7 @@ import { ChevronDown, FolderTree, Pencil, Plus, Trash2 } from "lucide-react";
 import { Category, Subcategory } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { Card, EmptyState, Field, Modal, PageHeader, SearchInput, Switch, btn, inputClass } from "@/components/ui";
+import { Pagination, usePagination } from "@/components/ui/pagination";
 import { useInventory } from "@/components/inventory/InventoryProvider";
 import { useAppStore } from "@/lib/store/AppStore";
 import { useCatalog } from "@/components/catalog/CatalogProvider";
@@ -46,6 +47,8 @@ export default function CategoriesPage() {
           c.subcategories.some((s) => s.nameEn.toLowerCase().includes(q) || s.nameBn.includes(q))
       );
   }, [categories, query]);
+
+  const pager = usePagination(rows, { itemLabel: "categories", resetKey: [query] });
 
   const toggleOpen = (id: string) =>
     setOpen((prev) => {
@@ -144,7 +147,7 @@ export default function CategoriesPage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {rows.map((c) => {
+                {pager.items.map((c) => {
                   const expanded = open.has(c.id) || !!query.trim();
                   return (
                     <React.Fragment key={c.id}>
@@ -268,6 +271,7 @@ export default function CategoriesPage() {
             </table>
           </div>
         )}
+        <Pagination {...pager.props} />
       </Card>
 
       {editing?.kind === "category" && (

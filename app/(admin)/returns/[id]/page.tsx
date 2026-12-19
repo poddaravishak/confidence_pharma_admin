@@ -181,7 +181,7 @@ export default function ReturnDetailPage({ params }: { params: Promise<{ id: str
               {ret.status === "IN_TRANSIT" && !isRma && (
                 <p className="border-t border-slate-100 px-5 py-3 text-sm text-apptext-secondary">
                   Waiting for {rider?.name ?? "the rider"} to hand these over.{" "}
-                  <Link href="/delivery?tab=settlement" className="font-medium text-brand-primary underline">
+                  <Link href="/riders?tab=settlement" className="font-medium text-brand-primary underline">
                     Settle the rider
                   </Link>{" "}
                   to receive cash and goods together.

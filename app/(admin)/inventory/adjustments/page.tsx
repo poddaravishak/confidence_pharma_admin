@@ -11,6 +11,7 @@ import { cn, formatCurrency } from "@/lib/utils";
 import { Badge, Card, EmptyState, FilterPills, Modal, SearchInput, StatCard, btn, inputClass } from "@/components/ui";
 import { useInventory } from "@/components/inventory/InventoryProvider";
 import { AdjustStockModal } from "@/components/inventory/AdjustStockModal";
+import { Pagination, usePagination } from "@/components/ui/pagination";
 
 type StatusFilter = "ALL" | ApprovalStatus;
 
@@ -60,6 +61,7 @@ function AdjustmentsView() {
       );
     });
   }, [scoped, status, reason, query, itemById, batchById]);
+  const pager = usePagination(rows, { itemLabel: "adjustments", resetKey: [status, reason, query, warehouseFilter] });
 
   const count = (s: StatusFilter) => (s === "ALL" ? scoped.length : scoped.filter((a) => a.status === s).length);
 
@@ -124,7 +126,7 @@ function AdjustmentsView() {
           <EmptyState title="No adjustments" description="Nothing matches these filters." />
         ) : (
           <ul className="divide-y divide-slate-100">
-            {rows.map((a) => {
+            {pager.items.map((a) => {
               const item = itemById[a.itemId];
               const batch = batchById[a.batchId];
               return (
@@ -200,6 +202,7 @@ function AdjustmentsView() {
             })}
           </ul>
         )}
+        <Pagination {...pager.props} />
       </Card>
 
       {showNew && <AdjustStockModal onClose={() => setShowNew(false)} />}

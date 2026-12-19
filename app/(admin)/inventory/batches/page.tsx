@@ -18,6 +18,7 @@ import {
 } from "@/lib/inventory";
 import { cn, formatCurrency } from "@/lib/utils";
 import { Badge, Card, EmptyState, Field, FilterPills, Modal, SearchInput, btn, inputClass } from "@/components/ui";
+import { Pagination, usePagination } from "@/components/ui/pagination";
 import { useInventory } from "@/components/inventory/InventoryProvider";
 import { AdjustStockModal } from "@/components/inventory/AdjustStockModal";
 import { ColdChainTag, ExpiryBadge } from "@/components/inventory/shared";
@@ -74,6 +75,8 @@ function BatchesView() {
       })
       .sort(fefoSort);
   }, [live, view, query, itemById]);
+
+  const pager = usePagination(rows, { itemLabel: "batches", resetKey: [view, query] });
 
   return (
     <>
@@ -160,7 +163,7 @@ function BatchesView() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {rows.map((b) => {
+                {pager.items.map((b) => {
                   const item = itemById[b.itemId];
                   const st = batchState(b);
                   const days = daysUntil(b.expiryDate);
@@ -260,6 +263,7 @@ function BatchesView() {
             </table>
           </div>
         )}
+        <Pagination {...pager.props} />
       </Card>
 
       {adjust && (

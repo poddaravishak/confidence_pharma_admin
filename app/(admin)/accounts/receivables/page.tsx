@@ -10,6 +10,7 @@ import { PAYMENT_CHANNEL_LABEL } from "@/lib/orders";
 import { OPS_TODAY } from "@/lib/db/operations-data";
 import { useAppStore } from "@/lib/store/AppStore";
 import { Badge, btn, Card, CardHeader, EmptyState, inputClass, Modal, PageHeader, SearchInput, StatCard } from "@/components/ui";
+import { Pagination, usePagination } from "@/components/ui/pagination";
 
 type Bucket = "0-30" | "31-60" | "61-90" | "90+";
 const BUCKETS: Bucket[] = ["0-30", "31-60", "61-90", "90+"];
@@ -60,6 +61,7 @@ export default function ReceivablesPage() {
   }, [customers, orders, creditNotes]);
 
   const list = dues.filter((d) => d.name.toLowerCase().includes(query.toLowerCase()));
+  const pager = usePagination(list, { itemLabel: "customers", resetKey: [query] });
   const totals = BUCKETS.reduce((acc, b) => ({ ...acc, [b]: dues.reduce((s, d) => s + d.buckets[b], 0) }), {} as Record<Bucket, number>);
   const grand = dues.reduce((s, d) => s + d.total, 0);
   const overLimit = dues.filter((d) => d.creditLimit > 0 && d.total > d.creditLimit).length;
@@ -124,7 +126,7 @@ export default function ReceivablesPage() {
           <EmptyState icon={Wallet} title="No dues" />
         ) : (
           <ul className="divide-y divide-slate-100">
-            {list.map((d) => {
+            {pager.items.map((d) => {
               const pct = d.creditLimit ? Math.min(100, Math.round((d.total / d.creditLimit) * 100)) : 0;
               return (
                 <li key={d.id} className="space-y-3 px-4 py-4 sm:px-5">
@@ -201,6 +203,7 @@ export default function ReceivablesPage() {
             })}
           </ul>
         )}
+        <Pagination {...pager.props} />
       </Card>
 
       {collectFor && <CollectModal order={collectFor} onClose={() => setCollectFor(null)} onSave={(amount, method, ref) => recordPayment(collectFor.id, { amount, method, reference: ref })} />}

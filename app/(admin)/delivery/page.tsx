@@ -1,11 +1,12 @@
 "use client";
 
-import React, { Suspense, useMemo, useState } from "react";
+import React, { Suspense, useEffect, useState } from "react";
 import Link from "next/link";
-import { useSearchParams } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import {
   AlertTriangle,
   Banknote,
+  Bike,
   CheckCircle2,
   ClipboardCheck,
   ClipboardList,
@@ -16,16 +17,13 @@ import {
   Phone,
   Play,
   Route,
-  Smartphone,
   Snowflake,
   Truck,
-  Undo2,
-  Users,
 } from "lucide-react";
 import { DeliveryPersonnel, DeliveryRun, Order } from "@/lib/types";
 import { cn, formatCurrency } from "@/lib/utils";
 import { formatDateTime } from "@/lib/inventory";
-import { amountToCollect, isClosedStatus, ORDER_STATUS_META, RETURN_REASON_META, RETURN_SOURCE_META } from "@/lib/orders";
+import { amountToCollect, isClosedStatus, ORDER_STATUS_META } from "@/lib/orders";
 import { mockDeliveryZoneRules } from "@/lib/db/mock-data";
 import { OPS_TODAY } from "@/lib/db/operations-data";
 import { useAppStore } from "@/lib/store/AppStore";
@@ -34,10 +32,22 @@ import { DeliveryTypeTag, RIDER_STATUS, RiderAvatar, RUN_STATUS_META, VEHICLE_LA
 import { DeliveryOutcomeForm } from "@/components/delivery/DeliveryOutcomeForm";
 import { SettlementModal } from "@/components/delivery/SettlementModal";
 import { ChallanModal, LoadSheetModal } from "@/components/delivery/Documents";
+import { Pagination, usePagination } from "@/components/ui/pagination";
 
-type Tab = "dispatch" | "runs" | "custody" | "settlement" | "riders" | "zones";
+type Tab = "dispatch" | "runs" | "zones";
+
+/** Rider tabs that used to live here now open in Rider management. */
+const MOVED_TO_RIDERS: Record<string, string> = { custody: "custody", settlement: "settlement", riders: "riders" };
 
 const PREPARING = ["PLACED", "CONFIRMED", "PROCESSING"];
+
+const STEPS = [
+  { n: 1, text: "Tick packed orders" },
+  { n: 2, text: "Assign a rider" },
+  { n: 3, text: "Verify load & start run" },
+  { n: 4, text: "Record each stop" },
+  { n: 5, text: "Settle rider in Rider management" },
+];
 
 export default function DeliveryPage() {
   return (
@@ -47,24 +57,29 @@ export default function DeliveryPage() {
   );
 }
 
-/** Remount when ?tab= changes (e.g. from a notification link). */
+/** Remount when ?tab= changes (e.g. from a notification link). Old rider tabs redirect to /riders. */
 function DeliveryBoardFromUrl() {
-  const tab = useSearchParams().get("tab") as Tab | null;
-  return <DeliveryBoard key={tab ?? "default"} initialTab={tab ?? "dispatch"} />;
+  const router = useRouter();
+  const raw = useSearchParams().get("tab");
+  const moved = raw ? MOVED_TO_RIDERS[raw] : undefined;
+
+  useEffect(() => {
+    if (moved) router.replace(`/riders?tab=${moved}`);
+  }, [moved, router]);
+
+  if (moved) return null;
+  const tab: Tab = raw === "runs" || raw === "zones" ? raw : "dispatch";
+  return <DeliveryBoard key={tab} initialTab={tab} />;
 }
 
 function DeliveryBoard({ initialTab }: { initialTab: Tab }) {
-  const { orders, runs, riders, returns, orderById, can } = useAppStore();
+  const { orders, runs, orderById, can } = useAppStore();
   const [tab, setTab] = useState<Tab>(initialTab);
 
   const ready = orders.filter((o) => o.orderStatus === "PACKED");
   const preparing = orders.filter((o) => PREPARING.includes(o.orderStatus));
   const activeRuns = runs.filter((r) => r.status !== "SETTLED");
   const openStops = activeRuns.flatMap((r) => r.orderIds).filter((id) => orderById[id] && !isClosedStatus(orderById[id].orderStatus)).length;
-  const custody = returns.filter((r) => r.status === "IN_TRANSIT");
-  const custodyPacks = custody.reduce((s, r) => s + r.lines.reduce((n, l) => n + l.quantity, 0), 0);
-  const cashWithRiders = riders.reduce((s, r) => s + r.cashInHand, 0);
-  const toSettle = riders.filter((r) => r.cashInHand > 0 || custody.some((c) => c.riderId === r.id));
   const todayIssues = orders.filter(
     (o) => (o.orderStatus === "PARTIALLY_DELIVERED" || o.orderStatus === "FAILED_DELIVERY") && (o.timeline?.at(-1)?.at ?? "").slice(0, 10) >= OPS_TODAY
   ).length;
@@ -72,40 +87,41 @@ function DeliveryBoard({ initialTab }: { initialTab: Tab }) {
   const tabs: { id: Tab; label: string; count?: number; icon: React.ElementType }[] = [
     { id: "dispatch", label: "Dispatch", count: ready.length, icon: ClipboardList },
     { id: "runs", label: "Live runs", count: activeRuns.length, icon: Route },
-    { id: "custody", label: "Returns with riders", count: custody.length, icon: Undo2 },
-    { id: "settlement", label: "Rider settlement", count: toSettle.length, icon: Banknote },
-    { id: "riders", label: "Riders", icon: Users },
     { id: "zones", label: "Zones & charges", icon: MapPin },
   ];
 
   return (
     <div className="space-y-5">
       <PageHeader
-        title="Delivery & riders"
-        description="Build delivery runs, track riders on the road, receive returned goods and settle cash at the end of the day."
+        title="Delivery"
+        description="Send packed orders out in runs and follow them on the road."
         actions={
-          <Link href="/rider" className={btn.secondary}>
-            <Smartphone className="size-4" aria-hidden /> Open rider app
+          <Link href="/riders" className={btn.secondary}>
+            <Bike className="size-4" aria-hidden /> Rider management
           </Link>
         }
       />
 
-      <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
+      <ol className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-xl border border-slate-200/80 bg-white px-4 py-2.5 text-xs text-apptext-secondary shadow-sm">
+        {STEPS.map((s, i) => (
+          <li key={s.n} className="flex items-center gap-2">
+            <span className="flex size-5 items-center justify-center rounded-full bg-brand-light font-semibold text-brand-primary">{s.n}</span>
+            <span className="text-apptext-primary">{s.text}</span>
+            {i < STEPS.length - 1 && <span className="text-slate-300" aria-hidden>→</span>}
+          </li>
+        ))}
+      </ol>
+
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
         <StatCard label="Ready to dispatch" value={ready.length} hint={`${preparing.length} being prepared`} icon={PackageCheck} tone="violet" onClick={() => setTab("dispatch")} active={tab === "dispatch"} />
         <StatCard label="Live runs" value={activeRuns.length} hint={`${openStops} stop(s) open`} icon={Route} tone="blue" onClick={() => setTab("runs")} active={tab === "runs"} />
-        <StatCard label="Partial / failed today" value={todayIssues} hint="Goods coming back" icon={AlertTriangle} tone="rose" onClick={() => setTab("custody")} />
-        <StatCard label="Packs with riders" value={custodyPacks} hint={`${custody.length} return(s) in transit`} icon={Undo2} tone="amber" onClick={() => setTab("custody")} active={tab === "custody"} />
-        <StatCard label="Cash with riders" value={formatCurrency(cashWithRiders)} hint="To deposit" icon={Banknote} tone="green" onClick={() => setTab("settlement")} active={tab === "settlement"} />
-        <StatCard label="Riders on road" value={riders.filter((r) => r.status === "ON_DELIVERY").length} hint={`of ${riders.length} riders`} icon={Truck} tone="slate" onClick={() => setTab("riders")} active={tab === "riders"} />
+        <StatCard label="Partial / failed today" value={todayIssues} hint="Goods coming back with riders" icon={AlertTriangle} tone="rose" />
       </div>
 
       <Tabs value={tab} onChange={setTab} tabs={tabs} label="Delivery sections" />
 
       {tab === "dispatch" && <DispatchTab ready={ready} preparing={preparing} canCreate={can("delivery", "create")} />}
       {tab === "runs" && <RunsTab runs={activeRuns} />}
-      {tab === "custody" && <CustodyTab />}
-      {tab === "settlement" && <SettlementTab toSettle={toSettle} />}
-      {tab === "riders" && <RidersTab />}
       {tab === "zones" && <ZonesTab />}
     </div>
   );
@@ -125,6 +141,8 @@ function DispatchTab({ ready, preparing, canCreate }: { ready: Order[]; preparin
 
   const list = ready.filter((o) => `${o.orderNumber} ${o.customerName} ${o.address}`.toLowerCase().includes(query.toLowerCase()));
   const picked = ready.filter((o) => selected.includes(o.id));
+  const pager = usePagination(list, { itemLabel: "orders", resetKey: [query] });
+  const prepPager = usePagination(preparing, { itemLabel: "orders" });
   const cold = picked.some((o) => o.deliveryType === "COLD_CHAIN");
   const cash = picked.reduce((s, o) => s + (o.paymentMethod.includes("CREDIT") ? 0 : amountToCollect(o)), 0);
 
@@ -156,7 +174,7 @@ function DispatchTab({ ready, preparing, canCreate }: { ready: Order[]; preparin
           <EmptyState icon={PackageCheck} title="Nothing packed yet" description="Orders appear here once the warehouse marks them as packed." />
         ) : (
           <ul className="divide-y divide-slate-100">
-            {list.map((o) => {
+            {pager.items.map((o) => {
               const on = selected.includes(o.id);
               return (
                 <li key={o.id} className={cn("flex flex-col gap-3 px-4 py-3 sm:flex-row sm:items-center sm:px-5", on && "bg-brand-light/30")}>
@@ -191,6 +209,7 @@ function DispatchTab({ ready, preparing, canCreate }: { ready: Order[]; preparin
             })}
           </ul>
         )}
+        <Pagination {...pager.props} />
       </Card>
 
       <div className="space-y-5">
@@ -230,7 +249,7 @@ function DispatchTab({ ready, preparing, canCreate }: { ready: Order[]; preparin
         <Card>
           <CardHeader title="Being prepared" description={`${preparing.length} order(s) not packed yet`} />
           <ul className="divide-y divide-slate-100">
-            {preparing.slice(0, 6).map((o) => (
+            {prepPager.items.map((o) => (
               <li key={o.id} className="flex items-center justify-between gap-3 px-4 py-2.5 text-sm">
                 <Link href={`/orders/${o.id}`} className="min-w-0">
                   <span className="block truncate font-medium text-apptext-primary">{o.customerName}</span>
@@ -241,6 +260,7 @@ function DispatchTab({ ready, preparing, canCreate }: { ready: Order[]; preparin
             ))}
             {preparing.length === 0 && <li className="px-4 py-6 text-center text-sm text-apptext-secondary">All caught up.</li>}
           </ul>
+          <Pagination {...prepPager.props} className="sm:flex-col sm:items-start sm:px-4" />
         </Card>
       </div>
 
@@ -313,6 +333,7 @@ function RunsTab({ runs }: { runs: DeliveryRun[] }) {
   const [loadSheet, setLoadSheet] = useState<DeliveryRun | null>(null);
   const [recordFor, setRecordFor] = useState<Order | null>(null);
   const [settleFor, setSettleFor] = useState<DeliveryPersonnel | null>(null);
+  const runPager = usePagination(runs, { itemLabel: "runs" });
 
   if (runs.length === 0)
     return (
@@ -323,7 +344,7 @@ function RunsTab({ runs }: { runs: DeliveryRun[] }) {
 
   return (
     <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-      {runs.map((run) => {
+      {runPager.items.map((run) => {
         const rider = riderById[run.riderId];
         const stops = run.orderIds.map((id) => orderById[id]).filter(Boolean);
         const done = stops.filter((o) => isClosedStatus(o.orderStatus)).length;
@@ -431,6 +452,7 @@ function RunsTab({ runs }: { runs: DeliveryRun[] }) {
           </Card>
         );
       })}
+      <Pagination {...runPager.props} className="rounded-xl border border-slate-200/80 bg-white lg:col-span-2" />
 
       {loadSheet && <LoadSheetModal run={loadSheet} onClose={() => setLoadSheet(null)} />}
       {recordFor && (
@@ -439,256 +461,6 @@ function RunsTab({ runs }: { runs: DeliveryRun[] }) {
         </Modal>
       )}
       {settleFor && <SettlementModal rider={settleFor} onClose={() => setSettleFor(null)} />}
-    </div>
-  );
-}
-
-/* ------------------------------------------------------------------ */
-/* Returns in custody                                                  */
-/* ------------------------------------------------------------------ */
-
-function CustodyTab() {
-  const { returns, riderById } = useAppStore();
-  const custody = returns.filter((r) => r.status === "IN_TRANSIT");
-
-  return (
-    <Card>
-      <CardHeader
-        title="Returned goods still with riders"
-        description="Goods the customer didn't accept. They are checked in at the rider's settlement and then inspected in Returns."
-        actions={
-          <Link href="/returns" className={btn.secondary}>
-            Open returns
-          </Link>
-        }
-      />
-      {custody.length === 0 ? (
-        <EmptyState icon={Undo2} title="No goods in transit" description="Partial and failed deliveries show up here until the rider hands them over." />
-      ) : (
-        <div className="overflow-x-auto">
-          <table className="w-full min-w-[720px] text-left text-sm">
-            <thead className="border-b border-slate-100 bg-surface text-xs text-apptext-secondary">
-              <tr>
-                <th className="px-5 py-2.5 font-medium">Return</th>
-                <th className="px-3 py-2.5 font-medium">Rider</th>
-                <th className="px-3 py-2.5 font-medium">Items</th>
-                <th className="px-3 py-2.5 font-medium">Reason</th>
-                <th className="px-3 py-2.5 text-right font-medium">Value</th>
-                <th className="px-5 py-2.5 font-medium">Since</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {custody.map((r) => (
-                <tr key={r.id} className="hover:bg-surface/60">
-                  <td className="px-5 py-3">
-                    <Link href={`/returns/${r.id}`} className="font-mono text-sm font-medium text-brand-primary hover:underline">
-                      {r.returnNumber}
-                    </Link>
-                    <p className="text-xs text-apptext-secondary">{r.customerName}</p>
-                    <Badge className={cn("mt-1", RETURN_SOURCE_META[r.source].badge)}>{RETURN_SOURCE_META[r.source].label}</Badge>
-                  </td>
-                  <td className="px-3 py-3 text-apptext-primary">{r.riderId ? riderById[r.riderId]?.name : "—"}</td>
-                  <td className="px-3 py-3">
-                    {r.lines.map((l) => (
-                      <p key={l.orderItemId} className="text-apptext-primary">
-                        <span className="font-semibold tabular-nums">{l.quantity}</span> × {l.productName}
-                      </p>
-                    ))}
-                  </td>
-                  <td className="px-3 py-3 text-xs text-apptext-secondary">{[...new Set(r.lines.map((l) => RETURN_REASON_META[l.reason].label))].join(", ")}</td>
-                  <td className="px-3 py-3 text-right font-semibold tabular-nums">{formatCurrency(r.totalValue)}</td>
-                  <td className="px-5 py-3 text-xs text-apptext-secondary">{formatDateTime(r.createdAt)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
-    </Card>
-  );
-}
-
-/* ------------------------------------------------------------------ */
-/* Settlement                                                          */
-/* ------------------------------------------------------------------ */
-
-function SettlementTab({ toSettle }: { toSettle: DeliveryPersonnel[] }) {
-  const { returns, settlements, riderById, runs } = useAppStore();
-  const [settleFor, setSettleFor] = useState<DeliveryPersonnel | null>(null);
-
-  return (
-    <div className="space-y-5">
-      <div className="flex gap-3 rounded-xl border border-brand-blue/20 bg-brand-light/40 p-4 text-sm text-apptext-primary">
-        <Info className="mt-0.5 size-5 shrink-0 text-brand-blue" aria-hidden />
-        <p className="text-pretty">
-          At the end of the run the rider hands over <strong>cash</strong> and any <strong>returned goods</strong>. Both are counted
-          against what was recorded at the door. Any mismatch is saved as a shortage against the rider.
-        </p>
-      </div>
-
-      <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
-        {toSettle.length === 0 && (
-          <Card className="md:col-span-2 xl:col-span-3">
-            <EmptyState icon={CheckCircle2} title="Everyone is settled" description="No rider is holding cash or returned goods." />
-          </Card>
-        )}
-        {toSettle.map((r) => {
-          const custody = returns.filter((x) => x.riderId === r.id && x.status === "IN_TRANSIT");
-          const packs = custody.reduce((s, x) => s + x.lines.reduce((n, l) => n + l.quantity, 0), 0);
-          const run = runs.find((x) => x.riderId === r.id && x.status !== "SETTLED");
-          return (
-            <Card key={r.id} className="p-4">
-              <div className="flex items-center gap-3">
-                <RiderAvatar name={r.name} />
-                <div className="min-w-0 flex-1">
-                  <p className="font-semibold text-apptext-primary">{r.name}</p>
-                  <p className="text-xs text-apptext-secondary">{run ? `${run.runNumber} · ${RUN_STATUS_META[run.status].label}` : "No open run"}</p>
-                </div>
-              </div>
-              <dl className="mt-4 grid grid-cols-2 gap-3 text-sm">
-                <div className="rounded-lg bg-amber-50 p-3">
-                  <dt className="text-xs text-amber-800">Cash in hand</dt>
-                  <dd className="text-lg font-bold tabular-nums text-amber-900">{formatCurrency(r.cashInHand)}</dd>
-                </div>
-                <div className="rounded-lg bg-teal-50 p-3">
-                  <dt className="text-xs text-teal-800">Goods to return</dt>
-                  <dd className="text-lg font-bold tabular-nums text-teal-900">{packs} pack(s)</dd>
-                </div>
-              </dl>
-              {run && run.status === "IN_PROGRESS" && <p className="mt-3 text-xs text-amber-700">Run still on the road. You can settle what has been collected so far.</p>}
-              <button onClick={() => setSettleFor(r)} className={cn(btn.primary, "mt-4 w-full")}>
-                <Banknote className="size-4" aria-hidden /> Settle now
-              </button>
-            </Card>
-          );
-        })}
-      </div>
-
-      <Card>
-        <CardHeader title="Settlement history" />
-        <div className="overflow-x-auto">
-          <table className="w-full min-w-[720px] text-left text-sm">
-            <thead className="border-b border-slate-100 bg-surface text-xs text-apptext-secondary">
-              <tr>
-                <th className="px-5 py-2.5 font-medium">Settlement</th>
-                <th className="px-3 py-2.5 font-medium">Rider</th>
-                <th className="px-3 py-2.5 text-right font-medium">Cash expected</th>
-                <th className="px-3 py-2.5 text-right font-medium">Cash received</th>
-                <th className="px-3 py-2.5 text-right font-medium">Goods</th>
-                <th className="px-3 py-2.5 font-medium">Status</th>
-                <th className="px-5 py-2.5 font-medium">By</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {settlements.map((s) => (
-                <tr key={s.id}>
-                  <td className="px-5 py-3">
-                    <p className="font-mono text-sm text-apptext-primary">{s.settlementNumber}</p>
-                    <p className="text-xs text-apptext-secondary">{formatDateTime(s.settledAt)}</p>
-                  </td>
-                  <td className="px-3 py-3">{riderById[s.riderId]?.name}</td>
-                  <td className="px-3 py-3 text-right tabular-nums">{formatCurrency(s.cashExpected)}</td>
-                  <td className={cn("px-3 py-3 text-right font-semibold tabular-nums", s.cashReceived < s.cashExpected && "text-rose-600")}>{formatCurrency(s.cashReceived)}</td>
-                  <td className={cn("px-3 py-3 text-right tabular-nums", s.goodsReceived < s.goodsExpected && "text-rose-600")}>
-                    {s.goodsReceived} / {s.goodsExpected}
-                  </td>
-                  <td className="px-3 py-3">
-                    <Badge className={s.status === "BALANCED" ? "border-emerald-200 bg-emerald-50 text-emerald-700" : "border-rose-200 bg-rose-50 text-rose-700"}>
-                      {s.status === "BALANCED" ? "Balanced" : "Shortage"}
-                    </Badge>
-                    {s.note && <p className="mt-1 max-w-xs text-xs text-apptext-secondary">{s.note}</p>}
-                  </td>
-                  <td className="px-5 py-3 text-xs text-apptext-secondary">{s.settledBy}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </Card>
-
-      {settleFor && <SettlementModal rider={settleFor} onClose={() => setSettleFor(null)} />}
-    </div>
-  );
-}
-
-/* ------------------------------------------------------------------ */
-/* Riders                                                              */
-/* ------------------------------------------------------------------ */
-
-function RidersTab() {
-  const { riders, orders, returns, settlements } = useAppStore();
-  const stats = useMemo(
-    () =>
-      Object.fromEntries(
-        riders.map((r) => {
-          const mine = orders.filter((o) => o.assignedRider?.id === r.id);
-          const delivered = mine.filter((o) => o.orderStatus === "DELIVERED").length;
-          const partial = mine.filter((o) => o.orderStatus === "PARTIALLY_DELIVERED").length;
-          const failed = mine.filter((o) => o.orderStatus === "FAILED_DELIVERY").length;
-          const total = delivered + partial + failed;
-          const shortages = settlements.filter((s) => s.riderId === r.id && s.status === "SHORTAGE").length;
-          return [r.id, { delivered, partial, failed, success: total ? Math.round(((delivered + partial) / total) * 100) : 100, shortages, returns: returns.filter((x) => x.riderId === r.id).length }];
-        })
-      ),
-    [riders, orders, returns, settlements]
-  );
-
-  return (
-    <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4">
-      {riders.map((r) => {
-        const st = RIDER_STATUS[r.status];
-        const s = stats[r.id];
-        return (
-          <Card key={r.id} className="flex flex-col">
-            <div className="flex items-start justify-between gap-3 p-4">
-              <div className="flex items-center gap-3">
-                <RiderAvatar name={r.name} />
-                <div>
-                  <p className="font-semibold text-apptext-primary">{r.name}</p>
-                  <p className="font-mono text-xs text-slate-400">{r.employeeCode}</p>
-                </div>
-              </div>
-              <span className={cn("inline-flex items-center gap-1.5 text-xs font-medium", st.text)}>
-                <span className={cn("size-2 rounded-full", st.dot)} /> {st.label}
-              </span>
-            </div>
-            <p className="px-4 text-xs text-apptext-secondary">
-              {VEHICLE_LABEL[r.vehicleType]} · <span className="font-mono">{r.vehiclePlateNo}</span>
-            </p>
-            <dl className="mt-3 grid grid-cols-3 gap-px border-y border-slate-100 bg-slate-100 text-center">
-              {[
-                ["Delivered", s.delivered, "text-emerald-700"],
-                ["Partial", s.partial, "text-teal-700"],
-                ["Failed", s.failed, "text-rose-600"],
-              ].map(([l, v, c]) => (
-                <div key={l as string} className="bg-white py-2.5">
-                  <dt className="text-[11px] text-apptext-secondary">{l}</dt>
-                  <dd className={cn("text-lg font-bold tabular-nums", c as string)}>{v}</dd>
-                </div>
-              ))}
-            </dl>
-            <div className="flex-1 space-y-1 p-4 text-sm">
-              <p className="flex justify-between">
-                <span className="text-apptext-secondary">Success rate</span>
-                <span className="font-semibold tabular-nums">{s.success}%</span>
-              </p>
-              <p className="flex justify-between">
-                <span className="text-apptext-secondary">Cash in hand</span>
-                <span className={cn("font-semibold tabular-nums", r.cashInHand > 0 && "text-amber-700")}>{formatCurrency(r.cashInHand)}</span>
-              </p>
-              <p className="flex justify-between">
-                <span className="text-apptext-secondary">Settlement shortages</span>
-                <span className={cn("font-semibold tabular-nums", s.shortages > 0 && "text-rose-600")}>{s.shortages}</span>
-              </p>
-            </div>
-            <div className="border-t border-slate-100 p-3">
-              <a href={`tel:${r.phone}`} className={cn(btn.secondary, "w-full")}>
-                <Phone className="size-4 text-brand-blue" aria-hidden /> {r.phone}
-              </a>
-            </div>
-          </Card>
-        );
-      })}
     </div>
   );
 }

@@ -25,6 +25,7 @@ import { InventoryItem } from "@/lib/types";
 import { ItemStock, STOCK_STATUS_META, StockStatus, computeItemStock, formatPacks } from "@/lib/inventory";
 import { cn, formatCurrency } from "@/lib/utils";
 import { Card, EmptyState, PageHeader, SearchInput, StatCard, btn, inputClass } from "@/components/ui";
+import { Pagination, usePagination } from "@/components/ui/pagination";
 import { useInventory } from "@/components/inventory/InventoryProvider";
 import { ColdChainTag, StockStatusBadge } from "@/components/inventory/shared";
 import { useAppStore } from "@/lib/store/AppStore";
@@ -101,6 +102,8 @@ export default function CatalogPage() {
       })
       .sort((a, b) => a.name.localeCompare(b.name));
   }, [products, stock, query, category, brand, status, rx, cold, stockFilter]);
+
+  const pager = usePagination(rows, { itemLabel: "products", resetKey: [query, category, brand, status, rx, cold, stockFilter, view] });
 
   const filtersActive =
     !!query || category !== "ALL" || brand !== "ALL" || status !== "ALL" || rx !== "ALL" || cold || stockFilter !== "ALL";
@@ -412,7 +415,7 @@ export default function CatalogPage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {rows.map((p) => {
+                {pager.items.map((p) => {
                   const s = stock[p.id];
                   const m = marginPct(p.costPrice, p.sellingPrice);
                   return (
@@ -474,7 +477,7 @@ export default function CatalogPage() {
           </div>
         ) : (
           <div className="grid gap-3 p-3 sm:grid-cols-2 sm:p-4 lg:grid-cols-3 2xl:grid-cols-4">
-            {rows.map((p) => {
+            {pager.items.map((p) => {
               const s = stock[p.id];
               const m = marginPct(p.costPrice, p.sellingPrice);
               return (
@@ -535,6 +538,7 @@ export default function CatalogPage() {
             })}
           </div>
         )}
+        <Pagination {...pager.props} />
       </Card>
 
       {importOpen && <CsvImportModal onClose={() => setImportOpen(false)} />}

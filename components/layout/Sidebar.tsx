@@ -5,9 +5,11 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
   BarChart3,
+  Bike,
   Boxes,
   Building2,
   FileText,
+  History,
   HandCoins,
   Receipt,
   LayoutDashboard,
@@ -35,7 +37,7 @@ interface NavItem {
   href: string;
   icon: React.ComponentType<{ className?: string }>;
   module: PermissionModule;
-  badgeKey?: "orders" | "delivery" | "returns" | "customers" | "inventory" | "messages";
+  badgeKey?: "orders" | "delivery" | "riders" | "returns" | "customers" | "inventory" | "messages";
 }
 
 const navGroups: { label: string; items: NavItem[] }[] = [
@@ -50,7 +52,8 @@ const navGroups: { label: string; items: NavItem[] }[] = [
     label: "Sales & delivery",
     items: [
       { label: "Orders", href: "/orders", icon: ShoppingCart, module: "orders", badgeKey: "orders" },
-      { label: "Delivery & riders", href: "/delivery", icon: Truck, module: "delivery", badgeKey: "delivery" },
+      { label: "Delivery", href: "/delivery", icon: Truck, module: "delivery", badgeKey: "delivery" },
+      { label: "Rider management", href: "/riders", icon: Bike, module: "delivery", badgeKey: "riders" },
       { label: "Returns", href: "/returns", icon: RotateCcw, module: "returns", badgeKey: "returns" },
       { label: "Customers & KYC", href: "/customers", icon: Users, module: "customers", badgeKey: "customers" },
     ],
@@ -61,6 +64,7 @@ const navGroups: { label: string; items: NavItem[] }[] = [
       { label: "Products & catalog", href: "/catalog", icon: Pill, module: "catalog" },
       { label: "Inventory", href: "/inventory", icon: Boxes, module: "inventory", badgeKey: "inventory" },
       { label: "Purchase orders", href: "/purchases", icon: FileText, module: "purchases" },
+      { label: "Purchase history", href: "/purchases/history", icon: History, module: "purchases" },
       { label: "Suppliers & payables", href: "/suppliers", icon: Building2, module: "suppliers" },
     ],
   },
@@ -104,7 +108,7 @@ function activeHref(pathname: string): string | undefined {
 export function Sidebar({ open, onClose }: { open: boolean; onClose: () => void }) {
   const pathname = usePathname();
   const current = activeHref(pathname);
-  const { can, orders, runs, returns, customers, currentRole, settings } = useAppStore();
+  const { can, orders, runs, riders, returns, customers, currentRole, settings } = useAppStore();
   const { items, stockByItem } = useInventory();
 
   useEffect(() => {
@@ -116,6 +120,11 @@ export function Sidebar({ open, onClose }: { open: boolean; onClose: () => void 
   const badges: Record<NonNullable<NavItem["badgeKey"]>, { value: number; tone: string }> = {
     orders: { value: orders.filter((o) => o.orderStatus === "PLACED").length, tone: "bg-brand-blue" },
     delivery: { value: runs.filter((r) => r.status !== "SETTLED").length, tone: "bg-brand-green" },
+    // Riders still holding cash or returned goods (same rule as the settlement tab).
+    riders: {
+      value: riders.filter((r) => r.cashInHand > 0 || returns.some((x) => x.status === "IN_TRANSIT" && x.riderId === r.id)).length,
+      tone: "bg-amber-500",
+    },
     returns: {
       value: returns.filter((r) => r.status === "REQUESTED" || r.status === "RECEIVED" || r.status === "IN_TRANSIT").length,
       tone: "bg-amber-500",

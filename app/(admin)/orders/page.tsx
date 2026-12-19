@@ -9,20 +9,20 @@ import {
   ArrowUp,
   ArrowUpDown,
   CheckCheck,
-  CircleAlert,
+  ChevronRight,
   ClipboardList,
   Download,
   PackageCheck,
   Plus,
   ShoppingCart,
   Truck,
-  Wallet,
 } from "lucide-react";
 import { Order } from "@/lib/types";
 import { useAppStore } from "@/lib/store/AppStore";
 import { formatDateTime } from "@/lib/inventory";
 import { cn, formatCurrency } from "@/lib/utils";
 import { Card, EmptyState, FilterPills, PageHeader, SearchInput, StatCard, btn, inputClass } from "@/components/ui";
+import { Pagination, usePagination } from "@/components/ui/pagination";
 import {
   ORDERS_TODAY,
   STATUS_GROUPS,
@@ -115,6 +115,8 @@ function OrdersList() {
     });
   }, [base, group, sort]);
 
+  const pager = usePagination(rows, { itemLabel: "orders", resetKey: [group, query, payment, date, sort] });
+
   /* ---------- KPIs ---------- */
   const kpi = useMemo(() => {
     const k = { placed: 0, fulfilment: 0, transit: 0, deliveredToday: 0, partialFailed: 0 };
@@ -168,13 +170,9 @@ function OrdersList() {
     <div className="space-y-5">
       <PageHeader
         title="Orders"
-        description="Phone, WhatsApp and app orders from confirmation to delivery."
+        description="Pick a status below to see what needs doing next. Click any order to open it."
         actions={
           <>
-            <Link href="/delivery" className={btn.secondary}>
-              <Truck className="size-4" aria-hidden />
-              Delivery board
-            </Link>
             {can("orders", "create") && (
               <Link href="/orders/new" className={btn.primary}>
                 <Plus className="size-4" aria-hidden />
@@ -185,13 +183,11 @@ function OrdersList() {
         }
       />
 
-      <div className="grid grid-cols-2 gap-3 md:grid-cols-3 2xl:grid-cols-6">
-        <StatCard label="New orders" value={kpi.placed} hint="Waiting for confirmation" icon={ShoppingCart} tone="slate" active={group === "TO_CONFIRM"} onClick={() => setGroup(group === "TO_CONFIRM" ? "ALL" : "TO_CONFIRM")} />
-        <StatCard label="In fulfilment" value={kpi.fulfilment} hint="Confirmed, picking or packed" icon={ClipboardList} tone="violet" active={group === "PROCESSING"} onClick={() => setGroup(group === "PROCESSING" ? "ALL" : "PROCESSING")} />
+      <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
+        <StatCard label="To confirm" value={kpi.placed} hint="New, waiting for you" icon={ShoppingCart} tone="slate" active={group === "TO_CONFIRM"} onClick={() => setGroup(group === "TO_CONFIRM" ? "ALL" : "TO_CONFIRM")} />
+        <StatCard label="Packing" value={kpi.fulfilment} hint="Confirmed, picking or packed" icon={ClipboardList} tone="violet" active={group === "PROCESSING"} onClick={() => setGroup(group === "PROCESSING" ? "ALL" : "PROCESSING")} />
         <StatCard label="Out for delivery" value={kpi.transit} hint="With riders now" icon={Truck} tone="amber" active={group === "IN_TRANSIT"} onClick={() => setGroup(group === "IN_TRANSIT" ? "ALL" : "IN_TRANSIT")} />
-        <StatCard label="Delivered today" value={kpi.deliveredToday} hint="Full and partial" icon={PackageCheck} tone="green" active={group === "DELIVERED"} onClick={() => setGroup(group === "DELIVERED" ? "ALL" : "DELIVERED")} />
-        <StatCard label="Partial / failed" value={kpi.partialFailed} hint="Goods came back with the rider" icon={CircleAlert} tone="rose" />
-        <StatCard label="Revenue in view" value={formatCurrency(Math.round(revenue))} hint={`${rows.length} ${rows.length === 1 ? "order" : "orders"}, excl. cancelled`} icon={Wallet} tone="blue" />
+        <StatCard label="Delivered today" value={kpi.deliveredToday} hint={kpi.partialFailed ? `${kpi.partialFailed} partial / failed in total` : "Full and partial"} icon={PackageCheck} tone="green" active={group === "DELIVERED"} onClick={() => setGroup(group === "DELIVERED" ? "ALL" : "DELIVERED")} />
       </div>
 
       <Card>
@@ -239,18 +235,26 @@ function OrdersList() {
         </div>
 
         {/* Bulk bar */}
-        <div className="flex flex-col gap-2 border-b border-slate-100 px-4 py-2.5 sm:flex-row sm:items-center sm:justify-between sm:px-5">
-          <div className="flex items-center gap-3 text-sm text-apptext-secondary">
+        <div
+          className={cn(
+            "flex flex-col gap-2 border-b px-4 py-2.5 transition-colors sm:flex-row sm:items-center sm:justify-between sm:px-5",
+            selectedRows.length ? "border-brand-light bg-brand-light/40" : "border-slate-100",
+          )}
+        >
+          <div className={cn("flex items-center gap-3 text-sm", selectedRows.length ? "font-medium text-brand-primary" : "text-apptext-secondary")}>
             <label className="flex items-center gap-2">
               <input
                 type="checkbox"
-                className="size-4 rounded border-slate-300 text-brand-primary focus:ring-brand-blue"
+                className="size-4 rounded border-slate-300 text-brand-primary focus:ring-brand-blue md:hidden"
                 checked={allSelected}
                 onChange={toggleAll}
                 disabled={!rows.length}
                 aria-label="Select all orders in view"
               />
               <span className="tabular-nums">{selectedRows.length ? `${selectedRows.length} selected` : `${rows.length} ${rows.length === 1 ? "order" : "orders"}`}</span>
+              <span className="hidden tabular-nums sm:inline" title="Total of orders in view, excluding cancelled and failed">
+                · {formatCurrency(Math.round(revenue))}
+              </span>
             </label>
             {filtersActive && (
               <button
@@ -301,77 +305,122 @@ function OrdersList() {
             {/* Desktop table */}
             <div className="hidden overflow-x-auto md:block">
               <table className="w-full text-left text-sm">
-                <thead className="bg-surface text-xs font-medium text-apptext-secondary">
-                  <tr>
-                    <th className="w-10 py-2.5 pl-5 pr-2">
-                      <span className="sr-only">Select</span>
+                <thead>
+                  <tr className="border-b border-slate-200 bg-slate-50/80 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                    <th className="w-10 py-3 pl-5 pr-2">
+                      <input
+                        type="checkbox"
+                        className="size-4 rounded border-slate-300 text-brand-primary focus:ring-brand-blue"
+                        checked={allSelected}
+                        onChange={toggleAll}
+                        aria-label={`Select all ${rows.length} orders in view`}
+                      />
                     </th>
                     <SortTh label="Order" k="number" sort={sort} onSort={setSortKey} />
                     <SortTh label="Customer" k="customer" sort={sort} onSort={setSortKey} />
-                    <th className="hidden px-3 py-2.5 text-right font-medium lg:table-cell">Items</th>
-                    <SortTh label="Total" k="total" sort={sort} onSort={setSortKey} align="right" />
-                    <th className="px-3 py-2.5 font-medium">Payment</th>
-                    <th className="px-3 py-2.5 font-medium">Status</th>
-                    <th className="hidden px-3 py-2.5 font-medium xl:table-cell">Rider</th>
-                    <SortTh label="Created" k="created" sort={sort} onSort={setSortKey} />
+                    <th className="hidden px-3 py-3 text-center lg:table-cell">Items</th>
+                    <SortTh label="Amount" k="total" sort={sort} onSort={setSortKey} align="right" />
+                    <th className="px-3 py-3">Payment</th>
+                    <th className="px-3 py-3">Order status</th>
+                    <th className="hidden px-3 py-3 xl:table-cell">Rider</th>
+                    <SortTh label="Placed" k="created" sort={sort} onSort={setSortKey} />
+                    <th className="w-8 pr-4">
+                      <span className="sr-only">Open</span>
+                    </th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {rows.map((o) => (
-                    <tr
-                      key={o.id}
-                      className={cn("cursor-pointer transition hover:bg-surface/70", selected.has(o.id) && "bg-brand-light/30")}
-                      onClick={() => router.push(`/orders/${o.id}`)}
-                    >
-                      <td className="py-3 pl-5 pr-2" onClick={(e) => e.stopPropagation()}>
-                        <input
-                          type="checkbox"
-                          className="size-4 rounded border-slate-300 text-brand-primary focus:ring-brand-blue"
-                          checked={selected.has(o.id)}
-                          onChange={() => toggle(o.id)}
-                          aria-label={`Select ${o.orderNumber}`}
-                        />
-                      </td>
-                      <td className="px-3 py-3">
-                        <Link
-                          href={`/orders/${o.id}`}
-                          onClick={(e) => e.stopPropagation()}
-                          className="whitespace-nowrap font-mono text-xs font-semibold text-brand-primary hover:underline"
-                        >
-                          {o.orderNumber}
-                        </Link>
-                        <div className="mt-0.5">
-                          <DeliveryTypeTag type={o.deliveryType} />
-                        </div>
-                      </td>
-                      <td className="max-w-[14rem] px-3 py-3">
-                        <p className="truncate font-medium text-apptext-primary">{o.customerName}</p>
-                        <p className="text-xs text-apptext-secondary">{customerTypeLabel(o.customerType)}</p>
-                      </td>
-                      <td className="hidden px-3 py-3 text-right tabular-nums lg:table-cell">{o.items.length}</td>
-                      <td className="px-3 py-3 text-right">
-                        <Total o={o} />
-                      </td>
-                      <td className="px-3 py-3">
-                        <PaymentStatusBadge status={o.paymentStatus} />
-                        <p className="mt-0.5 text-xs text-apptext-secondary">{paymentMethodLabel(o.paymentMethod)}</p>
-                      </td>
-                      <td className="px-3 py-3">
-                        <OrderStatusBadge status={o.orderStatus} />
-                      </td>
-                      <td className="hidden px-3 py-3 text-sm xl:table-cell">
-                        {o.assignedRider ? o.assignedRider.name : <span className="text-apptext-secondary">—</span>}
-                      </td>
-                      <td className="whitespace-nowrap px-3 py-3 pr-5 text-xs tabular-nums text-apptext-secondary">{formatDateTime(o.createdAt)}</td>
-                    </tr>
-                  ))}
+                  {pager.items.map((o) => {
+                    const isSel = selected.has(o.id);
+                    const { day, time } = splitDateTime(o.createdAt);
+                    return (
+                      <tr
+                        key={o.id}
+                        className={cn(
+                          "group cursor-pointer transition-colors",
+                          isSel ? "bg-brand-light/40 hover:bg-brand-light/50" : "hover:bg-slate-50/80",
+                        )}
+                        onClick={() => router.push(`/orders/${o.id}`)}
+                      >
+                        <td className="relative py-3.5 pl-5 pr-2" onClick={(e) => e.stopPropagation()}>
+                          {isSel && <span className="absolute inset-y-0 left-0 w-0.5 bg-brand-primary" aria-hidden />}
+                          <input
+                            type="checkbox"
+                            className="size-4 rounded border-slate-300 text-brand-primary focus:ring-brand-blue"
+                            checked={isSel}
+                            onChange={() => toggle(o.id)}
+                            aria-label={`Select ${o.orderNumber}`}
+                          />
+                        </td>
+                        <td className="px-3 py-3.5">
+                          <Link
+                            href={`/orders/${o.id}`}
+                            onClick={(e) => e.stopPropagation()}
+                            className="whitespace-nowrap font-mono text-[13px] font-semibold text-apptext-primary hover:text-brand-primary hover:underline"
+                          >
+                            {o.orderNumber}
+                          </Link>
+                          {o.deliveryType && o.deliveryType !== "STANDARD" && (
+                            <div className="mt-1">
+                              <DeliveryTypeTag type={o.deliveryType} />
+                            </div>
+                          )}
+                        </td>
+                        <td className="max-w-[16rem] px-3 py-3.5">
+                          <div className="flex items-center gap-2.5">
+                            <Initials name={o.customerName} />
+                            <div className="min-w-0">
+                              <p className="truncate font-medium text-apptext-primary" title={o.customerName}>
+                                {o.customerName}
+                              </p>
+                              <p className="truncate text-xs text-apptext-secondary">{customerTypeLabel(o.customerType)}</p>
+                            </div>
+                          </div>
+                        </td>
+                        <td className="hidden px-3 py-3.5 text-center lg:table-cell">
+                          <span className="inline-flex min-w-7 items-center justify-center rounded-md bg-slate-100 px-1.5 py-0.5 text-xs font-semibold tabular-nums text-slate-700">
+                            {o.items.length}
+                          </span>
+                        </td>
+                        <td className="px-3 py-3.5 text-right">
+                          <Total o={o} />
+                        </td>
+                        <td className="px-3 py-3.5">
+                          <div className="flex flex-col items-start gap-1">
+                            <PaymentStatusBadge status={o.paymentStatus} />
+                            <span className="whitespace-nowrap text-xs text-apptext-secondary">{paymentMethodLabel(o.paymentMethod)}</span>
+                          </div>
+                        </td>
+                        <td className="px-3 py-3.5">
+                          <OrderStatusBadge status={o.orderStatus} />
+                        </td>
+                        <td className="hidden px-3 py-3.5 xl:table-cell">
+                          {o.assignedRider ? (
+                            <div className="flex items-center gap-2">
+                              <Initials name={o.assignedRider.name} small />
+                              <span className="whitespace-nowrap text-sm text-apptext-primary">{o.assignedRider.name}</span>
+                            </div>
+                          ) : (
+                            <span className="text-xs italic text-slate-400">Not assigned</span>
+                          )}
+                        </td>
+                        <td className="whitespace-nowrap px-3 py-3.5 tabular-nums">
+                          <p className="text-sm text-apptext-primary">{day}</p>
+                          <p className="text-xs text-apptext-secondary">{time}</p>
+                        </td>
+                        <td className="pr-4 text-slate-300 transition group-hover:text-brand-primary">
+                          <ChevronRight className="size-4" aria-hidden />
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
 
             {/* Mobile cards */}
             <ul className="divide-y divide-slate-100 md:hidden">
-              {rows.map((o) => (
+              {pager.items.map((o) => (
                 <li key={o.id} className={cn("flex gap-3 px-4 py-3", selected.has(o.id) && "bg-brand-light/30")}>
                   <input
                     type="checkbox"
@@ -401,6 +450,8 @@ function OrdersList() {
                 </li>
               ))}
             </ul>
+
+            <Pagination {...pager.props} />
           </>
         )}
       </Card>
@@ -408,10 +459,47 @@ function OrdersList() {
   );
 }
 
+/** "5 Nov, 11:20" → { day: "5 Nov", time: "11:20" } */
+function splitDateTime(iso: string) {
+  const s = formatDateTime(iso);
+  const i = s.lastIndexOf(",");
+  return i === -1 ? { day: s, time: "" } : { day: s.slice(0, i), time: s.slice(i + 1).trim() };
+}
+
+const AVATAR_TONES = [
+  "bg-sky-100 text-sky-700",
+  "bg-emerald-100 text-emerald-700",
+  "bg-violet-100 text-violet-700",
+  "bg-amber-100 text-amber-800",
+  "bg-rose-100 text-rose-700",
+  "bg-teal-100 text-teal-700",
+  "bg-indigo-100 text-indigo-700",
+];
+
+/** Two-letter avatar with a stable colour per name, so repeat customers are easy to spot. */
+function Initials({ name, small }: { name: string; small?: boolean }) {
+  const words = name.replace(/\(.*?\)/g, "").trim().split(/\s+/).filter(Boolean);
+  const letters = ((words[0]?.[0] ?? "") + (words[1]?.[0] ?? "")).toUpperCase() || "?";
+  let h = 0;
+  for (const ch of name) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+  return (
+    <span
+      className={cn(
+        "inline-flex shrink-0 items-center justify-center rounded-full font-semibold",
+        small ? "size-6 text-[10px]" : "size-8 text-xs",
+        AVATAR_TONES[h % AVATAR_TONES.length],
+      )}
+      aria-hidden
+    >
+      {letters}
+    </span>
+  );
+}
+
 function Total({ o }: { o: Order }) {
   return (
     <div className="text-right">
-      <p className="font-semibold tabular-nums text-apptext-primary">{formatCurrency(o.grandTotal)}</p>
+      <p className="whitespace-nowrap font-semibold tabular-nums text-apptext-primary">{formatCurrency(o.grandTotal)}</p>
       {o.originalGrandTotal !== undefined && (
         <p className="text-xs tabular-nums text-apptext-secondary line-through" title="Total before the delivery revision">
           {formatCurrency(o.originalGrandTotal)}
@@ -438,15 +526,19 @@ function SortTh({
   const Icon = !active ? ArrowUpDown : sort.dir === "asc" ? ArrowUp : ArrowDown;
   return (
     <th
-      className={cn("px-3 py-2.5 font-medium", align === "right" && "text-right")}
+      className={cn("px-3 py-3", align === "right" && "text-right")}
       aria-sort={active ? (sort.dir === "asc" ? "ascending" : "descending") : "none"}
     >
       <button
         onClick={() => onSort(k)}
-        className={cn("inline-flex items-center gap-1 hover:text-apptext-primary", active && "text-apptext-primary", align === "right" && "flex-row-reverse")}
+        className={cn(
+          "group/sort inline-flex items-center gap-1 uppercase tracking-wider transition hover:text-apptext-primary",
+          active && "text-brand-primary",
+          align === "right" && "flex-row-reverse",
+        )}
       >
         {label}
-        <Icon className="size-3.5" aria-hidden />
+        <Icon className={cn("size-3.5", !active && "opacity-40 group-hover/sort:opacity-100")} aria-hidden />
       </button>
     </th>
   );

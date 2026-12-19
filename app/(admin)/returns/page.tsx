@@ -10,6 +10,7 @@ import { formatDateTime } from "@/lib/inventory";
 import { RETURN_REASON_META, RETURN_SOURCE_META, RETURN_STATUS_META } from "@/lib/orders";
 import { useAppStore } from "@/lib/store/AppStore";
 import { Badge, btn, Card, EmptyState, FilterPills, PageHeader, SearchInput, StatCard, Tabs } from "@/components/ui";
+import { Pagination, usePagination } from "@/components/ui/pagination";
 import { CreditNoteModal, NewRmaModal } from "@/components/returns/ReturnForms";
 import { packUnitOf } from "@/components/orders/shared";
 import { qtyText } from "@/lib/units";
@@ -55,6 +56,9 @@ export default function ReturnsPage() {
       .filter((r) => !q || `${r.returnNumber} ${r.orderNumber} ${r.customerName} ${r.lines.map((l) => l.productName).join(" ")}`.toLowerCase().includes(q));
   }, [returns, filter, query]);
 
+  const pager = usePagination(list, { itemLabel: "returns", resetKey: [filter, query] });
+  const cnPager = usePagination(creditNotes, { itemLabel: "credit notes" });
+
   const sum = (rs: ReturnRecord[]) => rs.reduce((s, r) => s + r.totalValue, 0);
   const restocked = returns.reduce((s, r) => s + r.lines.reduce((n, l) => n + (l.sellableQuantity ?? 0), 0), 0);
   const quarantined = returns.reduce((s, r) => s + r.lines.reduce((n, l) => n + (l.damagedQuantity ?? 0), 0), 0);
@@ -79,7 +83,7 @@ export default function ReturnsPage() {
     <div className="space-y-5">
       <PageHeader
         title="Returns"
-        description="Goods coming back from partial or failed deliveries and customer return requests: receive, inspect, restock and credit."
+        description="Goods coming back to you: receive them, check them, put good stock back and credit the customer."
         actions={
           <>
             {can("returns", "export") && (
@@ -96,31 +100,46 @@ export default function ReturnsPage() {
         }
       />
 
-      {/* Flow explainer */}
-      <ol className="grid grid-cols-1 gap-2 rounded-xl border border-slate-200/80 bg-white p-3 shadow-sm sm:grid-cols-5">
-        {FLOW.map((f, i) => (
-          <li key={f.title} className="flex items-start gap-2.5 rounded-lg p-2">
-            <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-brand-light text-brand-primary">
-              <f.icon className="size-4" aria-hidden />
-            </span>
-            <span className="min-w-0">
-              <span className="block text-sm font-medium text-apptext-primary">
-                {i + 1}. {f.title}
-              </span>
-              <span className="block text-xs text-apptext-secondary">{f.text}</span>
-            </span>
-          </li>
-        ))}
-      </ol>
-
-      <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
-        <StatCard label="With riders" value={counts.IN_TRANSIT} hint={formatCurrency(sum(returns.filter((r) => r.status === "IN_TRANSIT")))} icon={Truck} tone="amber" onClick={() => setFilter("IN_TRANSIT")} active={filter === "IN_TRANSIT"} />
-        <StatCard label="To inspect" value={counts.RECEIVED} hint="In returns bay" icon={ClipboardCheck} tone="violet" onClick={() => setFilter("RECEIVED")} active={filter === "RECEIVED"} />
-        <StatCard label="RMA requests" value={counts.RMA} hint="Approve or schedule pickup" icon={RotateCcw} tone="blue" onClick={() => setFilter("RMA")} active={filter === "RMA"} />
-        <StatCard label="Packs restocked" value={restocked} hint="Back in sellable stock" icon={PackageCheck} tone="green" />
-        <StatCard label="Packs quarantined" value={quarantined} hint="Damaged / expired" icon={ShieldAlert} tone="rose" />
+      <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
+        <StatCard label="To inspect" value={counts.RECEIVED} hint="In returns bay" icon={ClipboardCheck} tone="violet" onClick={() => { setView("returns"); setFilter("RECEIVED"); }} active={view === "returns" && filter === "RECEIVED"} />
+        <StatCard label="Customer requests" value={counts.RMA} hint="Approve or schedule pickup" icon={RotateCcw} tone="blue" onClick={() => { setView("returns"); setFilter("RMA"); }} active={view === "returns" && filter === "RMA"} />
+        <StatCard label="Still with riders" value={counts.IN_TRANSIT} hint={formatCurrency(sum(returns.filter((r) => r.status === "IN_TRANSIT")))} icon={Truck} tone="amber" onClick={() => { setView("returns"); setFilter("IN_TRANSIT"); }} active={view === "returns" && filter === "IN_TRANSIT"} />
         <StatCard label="Credit notes" value={formatCurrency(creditNotes.reduce((s, c) => s + c.amount, 0))} hint={`${creditNotes.length} issued`} icon={FileText} tone="slate" onClick={() => setView("credit")} active={view === "credit"} />
       </div>
+
+      {/* Flow explainer, folded away so the page stays short */}
+      <details className="group rounded-xl border border-slate-200/80 bg-white shadow-sm">
+        <summary className="flex cursor-pointer list-none flex-wrap items-center justify-between gap-2 px-4 py-2.5 text-sm">
+          <span className="font-medium text-apptext-primary">How returns work</span>
+          <span className="text-xs text-apptext-secondary">
+            <PackageCheck className="mr-1 inline size-3.5 text-emerald-600" aria-hidden />
+            {restocked} pack(s) restocked · <ShieldAlert className="mx-1 inline size-3.5 text-rose-600" aria-hidden />
+            {quarantined} quarantined
+          </span>
+        </summary>
+        <ol className="grid grid-cols-1 gap-2 border-t border-slate-100 p-3 sm:grid-cols-5">
+          {FLOW.map((f, i) => (
+            <li key={f.title} className="flex items-start gap-2.5 rounded-lg p-2">
+              <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-brand-light text-brand-primary">
+                <f.icon className="size-4" aria-hidden />
+              </span>
+              <span className="min-w-0">
+                <span className="block text-sm font-medium text-apptext-primary">
+                  {i + 1}. {f.title}
+                </span>
+                <span className="block text-xs text-apptext-secondary">{f.text}</span>
+              </span>
+            </li>
+          ))}
+        </ol>
+        <p className="border-t border-slate-100 px-4 py-2.5 text-xs text-apptext-secondary">
+          Goods still with riders are received when the rider is settled in{" "}
+          <Link href="/riders?tab=custody" className="font-medium text-brand-primary underline">
+            Rider management
+          </Link>
+          .
+        </p>
+      </details>
 
       <Tabs
         value={view}
@@ -143,7 +162,7 @@ export default function ReturnsPage() {
                 { id: "ALL", label: "All", count: counts.ALL },
                 { id: "IN_TRANSIT", label: "With riders", count: counts.IN_TRANSIT },
                 { id: "RECEIVED", label: "To inspect", count: counts.RECEIVED },
-                { id: "RMA", label: "Requests", count: counts.RMA },
+                { id: "RMA", label: "Customer requests", count: counts.RMA },
                 { id: "COMPLETED", label: "Completed", count: counts.COMPLETED },
                 { id: "REJECTED", label: "Rejected", count: counts.REJECTED },
               ]}
@@ -170,7 +189,7 @@ export default function ReturnsPage() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
-                    {list.map((r) => (
+                    {pager.items.map((r) => (
                       <tr key={r.id} onClick={() => router.push(`/returns/${r.id}`)} className="cursor-pointer hover:bg-surface/60">
                         <td className="px-5 py-3 align-top">
                           <p className="font-mono text-sm font-medium text-brand-primary">{r.returnNumber}</p>
@@ -205,7 +224,7 @@ export default function ReturnsPage() {
               </div>
               {/* Mobile cards */}
               <ul className="divide-y divide-slate-100 md:hidden">
-                {list.map((r) => (
+                {pager.items.map((r) => (
                   <li key={r.id}>
                     <Link href={`/returns/${r.id}`} className="block space-y-1.5 p-4">
                       <div className="flex items-center justify-between gap-2">
@@ -219,6 +238,7 @@ export default function ReturnsPage() {
                   </li>
                 ))}
               </ul>
+              <Pagination {...pager.props} />
             </>
           )}
         </Card>
@@ -242,7 +262,7 @@ export default function ReturnsPage() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {creditNotes.map((c) => (
+                  {cnPager.items.map((c) => (
                     <tr key={c.id}>
                       <td className="px-5 py-3">
                         <p className="font-mono font-medium text-apptext-primary">{c.creditNoteNumber}</p>
@@ -274,6 +294,7 @@ export default function ReturnsPage() {
               </table>
             </div>
           )}
+          <Pagination {...cnPager.props} />
         </Card>
       )}
 

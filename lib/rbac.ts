@@ -68,6 +68,7 @@ const ROUTE_MODULES: [string, PermissionModule][] = [
   ["/settings", "settings"],
   ["/orders", "orders"],
   ["/delivery", "delivery"],
+  ["/riders", "delivery"],
   ["/returns", "returns"],
   ["/catalog", "catalog"],
   ["/inventory", "inventory"],

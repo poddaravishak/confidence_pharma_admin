@@ -9,6 +9,7 @@ import { PURCHASE_TODAY, supplierSummary } from "@/lib/purchases";
 import { formatDay } from "@/lib/inventory";
 import { cn, formatCurrency } from "@/lib/utils";
 import { Card, EmptyState, Field, FilterPills, Modal, PageHeader, SearchInput, StatCard, btn, inputClass } from "@/components/ui";
+import { Pagination, usePagination } from "@/components/ui/pagination";
 import { useInventory } from "@/components/inventory/InventoryProvider";
 import { usePurchases } from "@/components/purchases/PurchaseProvider";
 import { useAppStore } from "@/lib/store/AppStore";
@@ -55,6 +56,8 @@ export default function SuppliersPage() {
       })
       .sort((a, b) => b.sum.overdue - a.sum.overdue || b.sum.balance - a.sum.balance);
   }, [rows, filter, query]);
+
+  const pager = usePagination(visible, { itemLabel: "suppliers", resetKey: [filter, query] });
 
   return (
     <div className="space-y-5">
@@ -145,7 +148,7 @@ export default function SuppliersPage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {visible.map(({ s, sum }) => (
+                {pager.items.map(({ s, sum }) => (
                   <tr key={s.id} onClick={() => router.push(`/suppliers/${s.id}`)} className="cursor-pointer align-top transition hover:bg-surface/70">
                     <td className="px-4 py-3">
                       <Link href={`/suppliers/${s.id}`} onClick={(e) => e.stopPropagation()} className="font-semibold text-brand-primary hover:underline">
@@ -195,6 +198,7 @@ export default function SuppliersPage() {
             </table>
           </div>
         )}
+        <Pagination {...pager.props} />
       </Card>
 
       {payFor !== null && <RecordPaymentModal supplierId={payFor || undefined} onClose={() => setPayFor(null)} />}

@@ -521,7 +521,7 @@ export function validate(
   if (min !== null && max !== null && max <= min) err("maxStock", "inventory", "Maximum stock must be above minimum stock.");
   if (max !== null && isInt(d.reorderLevel) && Number(d.reorderLevel) >= max)
     warn("reorderLevel", "inventory", "Reorder level is at or above the maximum stock level.");
-  if (!d.supplierId) err("supplierId", "inventory", "Choose a preferred supplier.");
+  // Preferred supplier is optional: stock already held in-house needs no supplier.
   if (!isInt(d.leadTimeDays)) err("leadTimeDays", "inventory", "Lead time must be a whole number of days.");
   if (!d.defaultWarehouseId) err("defaultWarehouseId", "inventory", "Choose a default warehouse.");
   const wh = ctx.warehouses.find((w) => w.id === d.defaultWarehouseId);

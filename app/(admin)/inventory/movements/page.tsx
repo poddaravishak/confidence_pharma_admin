@@ -8,6 +8,7 @@ import { StockMovementType } from "@/lib/types";
 import { MOVEMENT_META, formatBase, formatDateTime, formatPacks } from "@/lib/inventory";
 import { cn, formatCurrency } from "@/lib/utils";
 import { Badge, Card, EmptyState, FilterPills, SearchInput, StatCard, btn, inputClass } from "@/components/ui";
+import { Pagination, usePagination } from "@/components/ui/pagination";
 import { useInventory } from "@/components/inventory/InventoryProvider";
 import { ConversionLadder } from "@/components/units";
 
@@ -55,6 +56,8 @@ function MovementsView() {
       );
     });
   }, [scoped, group, query, batchById, itemById]);
+
+  const pager = usePagination(rows, { itemLabel: "movements", resetKey: [group, query, itemId] });
 
   const totals = useMemo(() => {
     let inValue = 0;
@@ -169,7 +172,7 @@ function MovementsView() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {rows.map((m) => {
+                {pager.items.map((m) => {
                   const item = itemById[m.itemId];
                   const meta = MOVEMENT_META[m.type];
                   return (
@@ -208,6 +211,7 @@ function MovementsView() {
             </table>
           </div>
         )}
+        <Pagination {...pager.props} />
       </Card>
     </>
   );

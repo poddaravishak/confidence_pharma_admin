@@ -7,6 +7,7 @@ import { cn, formatCurrency } from "@/lib/utils";
 import { formatDay } from "@/lib/inventory";
 import { useAppStore } from "@/lib/store/AppStore";
 import { Badge, btn, Card, CardHeader, FilterPills, inputClass, Modal, PageHeader, StatCard, Tabs } from "@/components/ui";
+import { Pagination, usePagination } from "@/components/ui/pagination";
 
 const CATEGORIES = ["Rent & utilities", "Fuel & vehicle", "Cold-chain supplies", "Packaging", "Office & internet", "Marketing", "Repairs", "Misc"] as const;
 type Category = (typeof CATEGORIES)[number];
@@ -58,6 +59,8 @@ export default function ExpensesPage() {
   const byCat = useMemo(() => CATEGORIES.map((c) => ({ c, v: items.filter((e) => e.category === c).reduce((s, e) => s + e.amount, 0) })).filter((x) => x.v > 0).sort((a, b) => b.v - a.v), [items]);
   const payroll = PAYROLL.reduce((s, p) => s + p.gross + (p.allowance ?? 0) - (p.deduction ?? 0), 0);
   const list = items.filter((e) => filter === "ALL" || e.category === filter).sort((a, b) => b.date.localeCompare(a.date));
+  const pager = usePagination(list, { itemLabel: "expenses", resetKey: [filter] });
+  const payrollPager = usePagination(PAYROLL, { itemLabel: "staff" });
 
   const approve = (id: string) => {
     setItems((prev) => prev.map((e) => (e.id === id ? { ...e, status: "APPROVED" } : e)));
@@ -105,7 +108,7 @@ export default function ExpensesPage() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {list.map((e) => (
+                  {pager.items.map((e) => (
                     <tr key={e.id}>
                       <td className="whitespace-nowrap px-5 py-3 text-apptext-secondary">{formatDay(e.date)}</td>
                       <td className="px-3 py-3">
@@ -133,6 +136,7 @@ export default function ExpensesPage() {
                 </tbody>
               </table>
             </div>
+            <Pagination {...pager.props} />
           </Card>
           <Card>
             <CardHeader title="By category" />
@@ -168,7 +172,7 @@ export default function ExpensesPage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {PAYROLL.map((p) => (
+                {payrollPager.items.map((p) => (
                   <tr key={p.name}>
                     <td className="px-5 py-3">
                       <p className="font-medium text-apptext-primary">{p.name}</p>
@@ -191,6 +195,7 @@ export default function ExpensesPage() {
               </tfoot>
             </table>
           </div>
+          <Pagination {...payrollPager.props} />
         </Card>
       )}
 

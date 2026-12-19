@@ -32,7 +32,8 @@ export const ROLE_COLORS: { label: string; className: string }[] = [
 export const HOME_PAGES: { path: string; label: string }[] = [
   { path: "/", label: "Dashboard" },
   { path: "/orders", label: "Orders" },
-  { path: "/delivery", label: "Delivery & fleet" },
+  { path: "/delivery", label: "Delivery" },
+  { path: "/riders", label: "Rider management" },
   { path: "/returns", label: "Returns" },
   { path: "/inventory", label: "Inventory" },
   { path: "/catalog", label: "Catalog & pricing" },

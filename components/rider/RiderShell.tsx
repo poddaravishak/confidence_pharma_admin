@@ -63,7 +63,7 @@ export function RiderShell({ children }: { children: React.ReactNode }) {
         <div className="mx-auto flex min-h-dvh max-w-md flex-col bg-surface shadow-xl">
           {isAdminView && (
             <div className="flex items-center gap-2 bg-slate-900 px-4 py-2 text-xs text-white">
-              <Link href="/delivery" className="flex items-center gap-1 text-white/80 hover:text-white">
+              <Link href="/riders" className="flex items-center gap-1 text-white/80 hover:text-white">
                 <ArrowLeft className="size-3.5" aria-hidden /> Admin
               </Link>
               <span className="ml-auto text-white/60">Viewing as</span>
