@@ -1,6 +1,6 @@
 "use client";
 
-import React, { createContext, useCallback, useContext, useMemo, useState } from "react";
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { Category, InventoryItem, Subcategory } from "@/lib/types";
 import {
   CatalogBrand,
@@ -13,6 +13,29 @@ import {
   withCatalogDefaults,
 } from "@/lib/db/catalog-data";
 import { useInventory } from "@/components/inventory/InventoryProvider";
+import { useAppSelector } from "@/lib/redux/hooks";
+import {
+  useBrandsQuery,
+  useCategoriesQuery,
+  useCreateBrandMutation,
+  useCreateCategoryMutation,
+  useCreateDosageFormMutation,
+  useCreateSubcategoryMutation,
+  useCreateUnitMutation,
+  useDeleteBrandMutation,
+  useDeleteCategoryMutation,
+  useDeleteDosageFormMutation,
+  useDeleteSubcategoryMutation,
+  useDeleteUnitMutation,
+  useDosageFormsQuery,
+  useRecordPriceChangeMutation,
+  useUnitsQuery,
+  useUpdateBrandMutation,
+  useUpdateCategoryMutation,
+  useUpdateDosageFormMutation,
+  useUpdateSubcategoryMutation,
+  useUpdateUnitMutation,
+} from "@/lib/api/catalogApi";
 
 export interface PriceChange {
   at: string;
@@ -89,13 +112,50 @@ const inc = (map: Record<string, number>, key: string | undefined) => {
 };
 
 export function CatalogProvider({ children }: { children: React.ReactNode }) {
-  const { items } = useInventory();
+  const { items, notify } = useInventory();
+  const hasToken = useAppSelector((s) => Boolean(s.auth.accessToken));
+
+  const catQuery = useCategoriesQuery(undefined, { skip: !hasToken });
+  const brandQuery = useBrandsQuery(undefined, { skip: !hasToken });
+  const unitQuery = useUnitsQuery(undefined, { skip: !hasToken });
+  const dosageQuery = useDosageFormsQuery(undefined, { skip: !hasToken });
+
+  const [createCategory] = useCreateCategoryMutation();
+  const [updateCategory] = useUpdateCategoryMutation();
+  const [deleteCategoryMut] = useDeleteCategoryMutation();
+  const [createSubcategory] = useCreateSubcategoryMutation();
+  const [updateSubcategory] = useUpdateSubcategoryMutation();
+  const [deleteSubcategoryMut] = useDeleteSubcategoryMutation();
+  const [createBrand] = useCreateBrandMutation();
+  const [updateBrand] = useUpdateBrandMutation();
+  const [deleteBrandMut] = useDeleteBrandMutation();
+  const [createUnit] = useCreateUnitMutation();
+  const [updateUnit] = useUpdateUnitMutation();
+  const [deleteUnitMut] = useDeleteUnitMutation();
+  const [createDosageForm] = useCreateDosageFormMutation();
+  const [updateDosageForm] = useUpdateDosageFormMutation();
+  const [deleteDosageFormMut] = useDeleteDosageFormMutation();
+  const [recordPriceMut] = useRecordPriceChangeMutation();
+
   const [categories, setCategories] = useState<Category[]>(catalogCategories);
   const [brands, setBrands] = useState<CatalogBrand[]>(catalogBrands);
   const [units, setUnits] = useState<CatalogUnit[]>(catalogUnits);
   const [dosageForms, setDosageForms] = useState<DosageForm[]>(seedDosageForms);
   const [packBarcodes, setPackBarcodeState] = useState<Record<string, Record<string, string>>>({});
   const [priceHistory, setPriceHistory] = useState<Record<string, PriceChange[]>>({});
+
+  useEffect(() => {
+    if (catQuery.data?.items?.length) setCategories(catQuery.data.items);
+  }, [catQuery.data]);
+  useEffect(() => {
+    if (brandQuery.data?.items?.length) setBrands(brandQuery.data.items);
+  }, [brandQuery.data]);
+  useEffect(() => {
+    if (unitQuery.data?.items?.length) setUnits(unitQuery.data.items);
+  }, [unitQuery.data]);
+  useEffect(() => {
+    if (dosageQuery.data?.items?.length) setDosageForms(dosageQuery.data.items);
+  }, [dosageQuery.data]);
 
   const products = useMemo(() => items.map(withCatalogDefaults), [items]);
   const productById = useMemo(() => Object.fromEntries(products.map((p) => [p.id, p])), [products]);
@@ -121,10 +181,20 @@ export function CatalogProvider({ children }: { children: React.ReactNode }) {
     []
   );
   const recordPrice = useCallback(
-    (itemId: string, change: PriceChange) =>
-      setPriceHistory((prev) => ({ ...prev, [itemId]: [change, ...(prev[itemId] ?? [])] })),
-    []
+    (itemId: string, change: PriceChange) => {
+      setPriceHistory((prev) => ({ ...prev, [itemId]: [change, ...(prev[itemId] ?? [])] }));
+      if (hasToken && /^[0-9a-f-]{36}$/i.test(itemId)) {
+        void recordPriceMut({
+          productId: itemId,
+          body: { costPrice: change.costPrice, sellingPrice: change.sellingPrice, mrp: change.mrp, note: change.note },
+        }).catch(() => undefined);
+      }
+    },
+    [hasToken, recordPriceMut]
   );
+
+  const isUuid = (id: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id);
+  const warnApi = (msg: string) => notify(msg, "warning");
 
   const value: CatalogContextValue = {
     products,
@@ -135,26 +205,124 @@ export function CatalogProvider({ children }: { children: React.ReactNode }) {
     dosageForms,
     counts,
 
-    saveCategory: (c) => setCategories((prev) => upsert(prev, c)),
-    toggleCategory: (id) => setCategories((prev) => toggle(prev, id)),
-    deleteCategory: (id) => setCategories((prev) => prev.filter((c) => c.id !== id)),
-    saveSubcategory: (categoryId, s) => mapCategory(categoryId, (c) => ({ ...c, subcategories: upsert(c.subcategories, s) })),
-    toggleSubcategory: (categoryId, subId) =>
-      mapCategory(categoryId, (c) => ({ ...c, subcategories: toggle(c.subcategories, subId) })),
-    deleteSubcategory: (categoryId, subId) =>
-      mapCategory(categoryId, (c) => ({ ...c, subcategories: c.subcategories.filter((s) => s.id !== subId) })),
+    saveCategory: (c) => {
+      const exists = categories.some((x) => x.id === c.id);
+      setCategories((prev) => upsert(prev, c));
+      if (!hasToken) return;
+      const body = { nameEn: c.nameEn, nameBn: c.nameBn, slug: c.slug, displayOrder: c.displayOrder, isActive: c.isActive };
+      const req = exists && isUuid(c.id) ? updateCategory({ id: c.id, body }) : createCategory(body);
+      void req.unwrap().catch(() => warnApi(`Failed to save category "${c.nameEn}" on server.`));
+    },
+    toggleCategory: (id) => {
+      const cur = categories.find((c) => c.id === id);
+      setCategories((prev) => toggle(prev, id));
+      if (hasToken && cur && isUuid(id)) {
+        void updateCategory({ id, body: { isActive: !cur.isActive } }).unwrap().catch(() => warnApi("Failed to update category status."));
+      }
+    },
+    deleteCategory: (id) => {
+      setCategories((prev) => prev.filter((c) => c.id !== id));
+      if (hasToken && isUuid(id)) {
+        void deleteCategoryMut(id).unwrap().catch(() => warnApi("Failed to delete category on server."));
+      }
+    },
+    saveSubcategory: (categoryId, s) => {
+      const cat = categories.find((c) => c.id === categoryId);
+      const exists = cat?.subcategories.some((x) => x.id === s.id);
+      mapCategory(categoryId, (c) => ({ ...c, subcategories: upsert(c.subcategories, s) }));
+      if (!hasToken || !isUuid(categoryId)) return;
+      const body = { categoryId, nameEn: s.nameEn, nameBn: s.nameBn, slug: s.slug, isActive: s.isActive };
+      const req = exists && isUuid(s.id) ? updateSubcategory({ id: s.id, body }) : createSubcategory(body);
+      void req.unwrap().catch(() => warnApi(`Failed to save subcategory "${s.nameEn}".`));
+    },
+    toggleSubcategory: (categoryId, subId) => {
+      const sub = categories.find((c) => c.id === categoryId)?.subcategories.find((s) => s.id === subId);
+      mapCategory(categoryId, (c) => ({ ...c, subcategories: toggle(c.subcategories, subId) }));
+      if (hasToken && sub && isUuid(subId)) {
+        void updateSubcategory({ id: subId, body: { isActive: !sub.isActive } }).unwrap().catch(() => warnApi("Failed to update subcategory."));
+      }
+    },
+    deleteSubcategory: (categoryId, subId) => {
+      mapCategory(categoryId, (c) => ({ ...c, subcategories: c.subcategories.filter((s) => s.id !== subId) }));
+      if (hasToken && isUuid(subId)) {
+        void deleteSubcategoryMut(subId).unwrap().catch(() => warnApi("Failed to delete subcategory."));
+      }
+    },
 
-    saveBrand: (b) => setBrands((prev) => upsert(prev, b)),
-    toggleBrand: (id) => setBrands((prev) => toggle(prev, id)),
-    deleteBrand: (id) => setBrands((prev) => prev.filter((b) => b.id !== id)),
+    saveBrand: (b) => {
+      const exists = brands.some((x) => x.id === b.id);
+      setBrands((prev) => upsert(prev, b));
+      if (!hasToken) return;
+      const body = {
+        name: b.name,
+        slug: b.slug,
+        countryOfOrigin: b.countryOfOrigin,
+        headquarters: b.headquarters,
+        establishedYear: b.establishedYear,
+        dgdaLicenseNo: b.dgdaLicenseNo,
+        description: b.description,
+        isActive: b.isActive,
+      };
+      const req = exists && isUuid(b.id) ? updateBrand({ id: b.id, body }) : createBrand(body);
+      void req.unwrap().catch(() => warnApi(`Failed to save brand "${b.name}" on server.`));
+    },
+    toggleBrand: (id) => {
+      const cur = brands.find((b) => b.id === id);
+      setBrands((prev) => toggle(prev, id));
+      if (hasToken && cur && isUuid(id)) {
+        void updateBrand({ id, body: { isActive: !cur.isActive } }).unwrap().catch(() => warnApi("Failed to update brand status."));
+      }
+    },
+    deleteBrand: (id) => {
+      setBrands((prev) => prev.filter((b) => b.id !== id));
+      if (hasToken && isUuid(id)) {
+        void deleteBrandMut(id).unwrap().catch(() => warnApi("Failed to delete brand on server."));
+      }
+    },
 
-    saveUnit: (u) => setUnits((prev) => upsert(prev, u)),
-    toggleUnit: (id) => setUnits((prev) => toggle(prev, id)),
-    deleteUnit: (id) => setUnits((prev) => prev.filter((u) => u.id !== id)),
+    saveUnit: (u) => {
+      const exists = units.some((x) => x.id === u.id);
+      setUnits((prev) => upsert(prev, u));
+      if (!hasToken) return;
+      const body = { nameEn: u.name, nameBn: u.nameBn, shortName: u.abbreviation, kind: u.kind, isActive: u.isActive };
+      const req = exists && isUuid(u.id) ? updateUnit({ id: u.id, body }) : createUnit(body);
+      void req.unwrap().catch(() => warnApi(`Failed to save unit "${u.name}".`));
+    },
+    toggleUnit: (id) => {
+      const cur = units.find((u) => u.id === id);
+      setUnits((prev) => toggle(prev, id));
+      if (hasToken && cur && isUuid(id)) {
+        void updateUnit({ id, body: { isActive: !cur.isActive } }).unwrap().catch(() => warnApi("Failed to update unit status."));
+      }
+    },
+    deleteUnit: (id) => {
+      setUnits((prev) => prev.filter((u) => u.id !== id));
+      if (hasToken && isUuid(id)) {
+        void deleteUnitMut(id).unwrap().catch(() => warnApi("Failed to delete unit."));
+      }
+    },
 
-    saveDosageForm: (d) => setDosageForms((prev) => upsert(prev, d)),
-    toggleDosageForm: (id) => setDosageForms((prev) => toggle(prev, id)),
-    deleteDosageForm: (id) => setDosageForms((prev) => prev.filter((d) => d.id !== id)),
+    saveDosageForm: (d) => {
+      const exists = dosageForms.some((x) => x.id === d.id);
+      setDosageForms((prev) => upsert(prev, d));
+      if (!hasToken) return;
+      const body = { nameEn: d.name, nameBn: d.nameBn, defaultBaseUnit: d.defaultBaseUnit, isActive: d.isActive };
+      const req = exists && isUuid(d.id) ? updateDosageForm({ id: d.id, body }) : createDosageForm(body);
+      void req.unwrap().catch(() => warnApi(`Failed to save dosage form "${d.name}".`));
+    },
+    toggleDosageForm: (id) => {
+      const cur = dosageForms.find((d) => d.id === id);
+      setDosageForms((prev) => toggle(prev, id));
+      if (hasToken && cur && isUuid(id)) {
+        void updateDosageForm({ id, body: { isActive: !cur.isActive } }).unwrap().catch(() => warnApi("Failed to update dosage form."));
+      }
+    },
+    deleteDosageForm: (id) => {
+      setDosageForms((prev) => prev.filter((d) => d.id !== id));
+      if (hasToken && isUuid(id)) {
+        void deleteDosageFormMut(id).unwrap().catch(() => warnApi("Failed to delete dosage form."));
+      }
+    },
 
     packBarcodes,
     setPackBarcodes,

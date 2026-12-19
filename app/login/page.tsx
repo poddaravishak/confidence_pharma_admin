@@ -34,22 +34,33 @@ function LoginForm() {
     if (hydrated && currentUser && currentRole) router.replace(params.get("next") || currentRole.homePath);
   }, [hydrated, currentUser, currentRole, params, router]);
 
-  const signIn = (userId: string) => {
-    const role = login(userId);
-    if (!role) {
-      setError("This account is inactive or has not accepted its invitation yet.");
-      return;
+  const [busy, setBusy] = useState(false);
+
+  const signInWith = async (emailValue: string, passwordValue: string) => {
+    setError(null);
+    setBusy(true);
+    try {
+      const role = await login(emailValue, passwordValue);
+      const next = params.get("next");
+      router.replace(next && role.homePath !== "/rider" ? next : role.homePath);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not sign in.");
+    } finally {
+      setBusy(false);
     }
-    const next = params.get("next");
-    router.replace(next && role.homePath !== "/rider" ? next : role.homePath);
+  };
+
+  /** Quick demo cards sign in with the seed password. */
+  const signIn = (userId: string) => {
+    const user = users.find((u) => u.id === userId);
+    if (user) void signInWith(user.email, "demo1234");
   };
 
   const submit = (e: React.FormEvent) => {
     e.preventDefault();
-    const user = users.find((u) => u.email.toLowerCase() === email.trim().toLowerCase());
-    if (!user) return setError("No staff account with that email.");
+    if (!email.trim()) return setError("Enter your email.");
     if (password.length < 4) return setError("Enter your password.");
-    signIn(user.id);
+    void signInWith(email, password);
   };
 
   return (
@@ -113,10 +124,10 @@ function LoginForm() {
               </div>
             </div>
             {error && <p className="rounded-lg bg-rose-50 px-3 py-2 text-sm text-rose-700">{error}</p>}
-            <button type="submit" className={cn(btn.primary, "w-full py-2.5")}>
-              Sign in <ArrowRight className="size-4" />
+            <button type="submit" disabled={busy} className={cn(btn.primary, "w-full py-2.5 disabled:opacity-60")}>
+              {busy ? "Signing in…" : "Sign in"} <ArrowRight className="size-4" />
             </button>
-            <p className="text-center text-xs text-apptext-secondary">Demo: any password with 4+ characters works.</p>
+            <p className="text-center text-xs text-apptext-secondary">Demo accounts use the password demo1234.</p>
           </form>
 
           <div>
@@ -130,6 +141,7 @@ function LoginForm() {
                 return (
                   <button
                     key={id}
+                    disabled={busy}
                     onClick={() => signIn(id)}
                     className="flex items-center gap-2.5 rounded-xl border border-slate-200 bg-white p-3 text-left transition hover:border-brand-primary/40 hover:shadow-sm"
                   >

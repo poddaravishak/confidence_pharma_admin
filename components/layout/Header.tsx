@@ -260,11 +260,18 @@ function ProfileMenu() {
   });
   if (!currentUser) return null;
 
-  const switchTo = (id: string) => {
-    const role = login(id);
+  const switchTo = async (id: string) => {
+    const user = users.find((u) => u.id === id);
     setOpen(false);
     setSwitching(false);
-    if (role) router.push(role.homePath);
+    if (!user) return;
+    try {
+      // Demo accounts share the seed password.
+      const role = await login(user.email, "demo1234");
+      router.push(role.homePath);
+    } catch {
+      /* stays on the current account */
+    }
   };
 
   return (

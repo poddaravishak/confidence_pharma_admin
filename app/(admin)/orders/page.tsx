@@ -22,7 +22,10 @@ import { useAppStore } from "@/lib/store/AppStore";
 import { formatDateTime } from "@/lib/inventory";
 import { cn, formatCurrency } from "@/lib/utils";
 import { Card, EmptyState, FilterPills, PageHeader, SearchInput, StatCard, btn, inputClass } from "@/components/ui";
-import { Pagination, usePagination } from "@/components/ui/pagination";
+import { Pagination, usePagination, useServerPagination } from "@/components/ui/pagination";
+import { useAppSelector } from "@/lib/redux/hooks";
+import { useOrdersQuery } from "@/lib/api/ordersApi";
+import { useDebounced } from "@/lib/hooks/useDebounced";
 import {
   ORDERS_TODAY,
   STATUS_GROUPS,
@@ -56,14 +59,35 @@ function OrdersList() {
   const router = useRouter();
   const params = useSearchParams();
   const { orders, can, advanceOrder, notify } = useAppStore();
+  const hasToken = useAppSelector((s) => Boolean(s.auth.accessToken));
 
   const initialGroup = (params.get("status") ?? "ALL").toUpperCase() as StatusGroup;
   const [group, setGroup] = useState<StatusGroup>(STATUS_GROUPS.some((g) => g.id === initialGroup) ? initialGroup : "ALL");
   const [query, setQuery] = useState(params.get("q") ?? "");
+  const debouncedQ = useDebounced(query, 250);
   const [payment, setPayment] = useState<PaymentFilter>("ALL");
   const [date, setDate] = useState<DateFilter>("ALL");
   const [sort, setSort] = useState<{ key: SortKey; dir: "asc" | "desc" }>({ key: "created", dir: "desc" });
   const [selected, setSelected] = useState<Set<string>>(new Set());
+
+  const serverStatuses = useMemo(() => {
+    const g = STATUS_GROUPS.find((x) => x.id === group);
+    return g && g.id !== "ALL" && g.statuses.length ? g.statuses.join(",") : undefined;
+  }, [group]);
+
+  const serverPager = useServerPagination({ itemLabel: "orders", resetKey: [group, debouncedQ, payment, date, sort] });
+  const sortMap: Record<SortKey, string> = { created: "createdAt", number: "number", customer: "createdAt", total: "total" };
+  const serverRes = useOrdersQuery(
+    {
+      ...serverPager.args,
+      q: debouncedQ || undefined,
+      status: serverStatuses,
+      paymentStatus: payment !== "ALL" && !payment.startsWith("M_") ? payment : undefined,
+      sort: sortMap[sort.key],
+      order: sort.dir,
+    },
+    { skip: !hasToken }
+  );
 
   /* ---------- filtering (everything except the status group) ---------- */
   const base = useMemo(() => {
@@ -116,6 +140,9 @@ function OrdersList() {
   }, [base, group, sort]);
 
   const pager = usePagination(rows, { itemLabel: "orders", resetKey: [group, query, payment, date, sort] });
+  const useServer = hasToken && Boolean(serverRes.data) && date === "ALL" && !payment.startsWith("M_") && sort.key !== "customer";
+  const visibleOrders = useServer ? serverRes.data!.items : pager.items;
+  const paginationProps = useServer ? serverPager.props(serverRes.data!.meta.total) : pager.props;
 
   /* ---------- KPIs ---------- */
   const kpi = useMemo(() => {
@@ -330,7 +357,7 @@ function OrdersList() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {pager.items.map((o) => {
+                  {visibleOrders.map((o) => {
                     const isSel = selected.has(o.id);
                     const { day, time } = splitDateTime(o.createdAt);
                     return (
@@ -420,7 +447,7 @@ function OrdersList() {
 
             {/* Mobile cards */}
             <ul className="divide-y divide-slate-100 md:hidden">
-              {pager.items.map((o) => (
+              {visibleOrders.map((o) => (
                 <li key={o.id} className={cn("flex gap-3 px-4 py-3", selected.has(o.id) && "bg-brand-light/30")}>
                   <input
                     type="checkbox"
@@ -451,7 +478,7 @@ function OrdersList() {
               ))}
             </ul>
 
-            <Pagination {...pager.props} />
+            <Pagination {...paginationProps} />
           </>
         )}
       </Card>

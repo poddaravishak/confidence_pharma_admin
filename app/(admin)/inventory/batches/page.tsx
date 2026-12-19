@@ -18,8 +18,11 @@ import {
 } from "@/lib/inventory";
 import { cn, formatCurrency } from "@/lib/utils";
 import { Badge, Card, EmptyState, Field, FilterPills, Modal, SearchInput, btn, inputClass } from "@/components/ui";
-import { Pagination, usePagination } from "@/components/ui/pagination";
+import { Pagination, usePagination, useServerPagination } from "@/components/ui/pagination";
 import { useInventory } from "@/components/inventory/InventoryProvider";
+import { useAppSelector } from "@/lib/redux/hooks";
+import { useBatchesQuery } from "@/lib/api/inventoryApi";
+import { useDebounced } from "@/lib/hooks/useDebounced";
 import { AdjustStockModal } from "@/components/inventory/AdjustStockModal";
 import { ColdChainTag, ExpiryBadge } from "@/components/inventory/shared";
 import { QtyBreakdown, UnitQty, UnitQuantityInput, unitQtyToBase } from "@/components/units";
@@ -37,14 +40,29 @@ export default function BatchesPage() {
 
 function BatchesView() {
   const params = useSearchParams();
-  const { scopedBatches, itemById, warehouseById, supplierById, setBatchHold, returnToSupplier, notify } = useInventory();
+  const { scopedBatches, itemById, warehouseById, supplierById, warehouseFilter, setBatchHold, returnToSupplier, notify } = useInventory();
+  const hasToken = useAppSelector((s) => Boolean(s.auth.accessToken));
 
   const [view, setView] = useState<View>((params.get("view") as View) || "ALL");
   const [query, setQuery] = useState("");
+  const debouncedQ = useDebounced(query, 250);
   const [adjust, setAdjust] = useState<{ batchId: string; reason?: AdjustmentReason; qty?: number } | null>(null);
   const [holdFor, setHoldFor] = useState<StockBatch | null>(null);
   const [releaseFor, setReleaseFor] = useState<StockBatch | null>(null);
   const [returnFor, setReturnFor] = useState<StockBatch | null>(null);
+
+  const serverPager = useServerPagination({ itemLabel: "batches", resetKey: [view, debouncedQ, warehouseFilter] });
+  const serverRes = useBatchesQuery(
+    {
+      ...serverPager.args,
+      q: debouncedQ || undefined,
+      warehouseId: warehouseFilter === "ALL" ? undefined : warehouseFilter,
+      inStock: "true",
+      expiry: view === "EXPIRED" ? "expired" : view === "SAFE" ? "ok" : undefined,
+      hold: view === "ON_HOLD" ? "QUARANTINE" : undefined,
+    },
+    { skip: !hasToken }
+  );
 
   const live = useMemo(() => scopedBatches.filter((b) => b.availableQuantity > 0), [scopedBatches]);
 
@@ -77,6 +95,9 @@ function BatchesView() {
   }, [live, view, query, itemById]);
 
   const pager = usePagination(rows, { itemLabel: "batches", resetKey: [view, query] });
+  const useServer = hasToken && Boolean(serverRes.data) && (view === "ALL" || view === "EXPIRED" || view === "SAFE");
+  const visibleBatches = useServer ? serverRes.data!.items : pager.items;
+  const paginationProps = useServer ? serverPager.props(serverRes.data!.meta.total) : pager.props;
 
   return (
     <>
@@ -163,8 +184,9 @@ function BatchesView() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {pager.items.map((b) => {
+                {visibleBatches.map((b) => {
                   const item = itemById[b.itemId];
+                  if (!item) return null;
                   const st = batchState(b);
                   const days = daysUntil(b.expiryDate);
                   const usedPct = Math.round((b.availableQuantity / Math.max(1, b.initialQuantity)) * 100);
@@ -263,7 +285,7 @@ function BatchesView() {
             </table>
           </div>
         )}
-        <Pagination {...pager.props} />
+        <Pagination {...paginationProps} />
       </Card>
 
       {adjust && (

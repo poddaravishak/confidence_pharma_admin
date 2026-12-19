@@ -1,6 +1,6 @@
 "use client";
 
-import React, { createContext, useCallback, useContext, useMemo, useRef, useState } from "react";
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { CheckCircle2, AlertTriangle, X } from "lucide-react";
 import {
   AdjustmentReason,
@@ -26,10 +26,34 @@ import {
   stockCounts,
   stockMovements,
   stockTransfers,
-  warehouses,
+  warehouses as seedWarehouses,
 } from "@/lib/db/inventory-data";
 import { ItemStock, computeItemStock, movementTypeForReason } from "@/lib/inventory";
 import { withCatalogDefaults } from "@/lib/db/catalog-data";
+import { useAppSelector } from "@/lib/redux/hooks";
+import { apiProductToItem, useCreateProductMutation, useProductsQuery, useUpdateProductMutation } from "@/lib/api/catalogApi";
+import {
+  useAdjustmentsQuery,
+  useApproveAdjustmentMutation,
+  useBatchesQuery,
+  useCancelTransferMutation,
+  useCompleteCountMutation,
+  useCountsQuery,
+  useCreateAdjustmentMutation,
+  useCreateCountMutation,
+  useCreateTransferMutation,
+  useDispatchTransferMutation,
+  useMovementsQuery,
+  useReceiveStockMutation,
+  useReceiveTransferMutation,
+  useRejectAdjustmentMutation,
+  useSaveCountLinesMutation,
+  useSetBatchHoldMutation,
+  useSupplierReturnFromBatchMutation,
+  useTransfersQuery,
+  useWarehousesQuery,
+} from "@/lib/api/inventoryApi";
+import { useCreateSupplierMutation, useSuppliersQuery } from "@/lib/api/procurementApi";
 
 type Toast = { id: number; message: string; tone: "success" | "warning" };
 
@@ -191,10 +215,40 @@ const byId = <T extends { id: string }>(list: T[]) =>
   }, {});
 
 const nowIso = () => new Date().toISOString();
+const isUuid = (id: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id);
 
 export function InventoryProvider({ children }: { children: React.ReactNode }) {
+  const hasToken = useAppSelector((s) => Boolean(s.auth.accessToken));
+
+  const prodQuery = useProductsQuery(undefined, { skip: !hasToken });
+  const whQuery = useWarehousesQuery(undefined, { skip: !hasToken });
+  const supQuery = useSuppliersQuery(undefined, { skip: !hasToken });
+  const batchQuery = useBatchesQuery(undefined, { skip: !hasToken });
+  const moveQuery = useMovementsQuery(undefined, { skip: !hasToken });
+  const adjQuery = useAdjustmentsQuery(undefined, { skip: !hasToken });
+  const countQuery = useCountsQuery(undefined, { skip: !hasToken });
+  const trfQuery = useTransfersQuery(undefined, { skip: !hasToken });
+
+  const [createAdjMut] = useCreateAdjustmentMutation();
+  const [approveAdjMut] = useApproveAdjustmentMutation();
+  const [rejectAdjMut] = useRejectAdjustmentMutation();
+  const [setHoldMut] = useSetBatchHoldMutation();
+  const [supReturnMut] = useSupplierReturnFromBatchMutation();
+  const [createCountMut] = useCreateCountMutation();
+  const [saveCountLinesMut] = useSaveCountLinesMutation();
+  const [completeCountMut] = useCompleteCountMutation();
+  const [createTransferMut] = useCreateTransferMutation();
+  const [dispatchTransferMut] = useDispatchTransferMutation();
+  const [receiveTransferMut] = useReceiveTransferMutation();
+  const [cancelTransferMut] = useCancelTransferMutation();
+  const [createSupplierMut] = useCreateSupplierMutation();
+  const [receiveStockMut] = useReceiveStockMutation();
+  const [createProductMut] = useCreateProductMutation();
+  const [updateProductMut] = useUpdateProductMutation();
+
   // Every item carries its full unit ladder (base unit + pack conversions).
   const [items, setItems] = useState<InventoryItem[]>(() => inventoryItems.map(withCatalogDefaults));
+  const [warehouses, setWarehouses] = useState<Warehouse[]>(seedWarehouses);
   const [batches, setBatches] = useState<StockBatch[]>(stockBatches);
   const [movements, setMovements] = useState<StockMovement[]>(stockMovements);
   const [adjustments, setAdjustments] = useState<StockAdjustment[]>(stockAdjustments);
@@ -204,6 +258,31 @@ export function InventoryProvider({ children }: { children: React.ReactNode }) {
   const [warehouseFilter, setWarehouseFilter] = useState<WarehouseFilter>("ALL");
   const [toasts, setToasts] = useState<Toast[]>([]);
 
+  useEffect(() => {
+    if (prodQuery.data?.items?.length) setItems(prodQuery.data.items.map(apiProductToItem).map(withCatalogDefaults));
+  }, [prodQuery.data]);
+  useEffect(() => {
+    if (whQuery.data?.length) setWarehouses(whQuery.data);
+  }, [whQuery.data]);
+  useEffect(() => {
+    if (supQuery.data?.items?.length) setSuppliers(supQuery.data.items);
+  }, [supQuery.data]);
+  useEffect(() => {
+    if (batchQuery.data?.items?.length) setBatches(batchQuery.data.items);
+  }, [batchQuery.data]);
+  useEffect(() => {
+    if (moveQuery.data?.items?.length) setMovements(moveQuery.data.items);
+  }, [moveQuery.data]);
+  useEffect(() => {
+    if (adjQuery.data?.items?.length) setAdjustments(adjQuery.data.items);
+  }, [adjQuery.data]);
+  useEffect(() => {
+    if (countQuery.data?.items?.length) setCounts(countQuery.data.items);
+  }, [countQuery.data]);
+  useEffect(() => {
+    if (trfQuery.data?.items?.length) setTransfers(trfQuery.data.items);
+  }, [trfQuery.data]);
+
   const seq = useRef(100);
   const actorRef = useRef<string>(CURRENT_USER);
   const setActor = useCallback((name: string) => {
@@ -212,7 +291,7 @@ export function InventoryProvider({ children }: { children: React.ReactNode }) {
   const next = (prefix: string) => `${prefix}${String(++seq.current).padStart(3, "0")}`;
 
   const itemById = useMemo(() => byId(items), [items]);
-  const warehouseById = useMemo(() => byId(warehouses), []);
+  const warehouseById = useMemo(() => byId(warehouses), [warehouses]);
   const supplierById = useMemo(() => byId(suppliers), [suppliers]);
   const batchById = useMemo(() => byId(batches), [batches]);
 
@@ -290,6 +369,9 @@ export function InventoryProvider({ children }: { children: React.ReactNode }) {
     };
     setAdjustments((prev) => [adj, ...prev]);
     if (!needsApproval) applyAdjustment(adj, batch.unitCost);
+    if (hasToken && isUuid(batchId)) {
+      void createAdjMut({ batchId, reason, note, delta }).unwrap().catch(() => notify("Adjustment sync failed on server.", "warning"));
+    }
     return adj;
   };
 
@@ -302,6 +384,9 @@ export function InventoryProvider({ children }: { children: React.ReactNode }) {
     );
     applyAdjustment(adj, batch?.unitCost ?? 0);
     notify(`${adj.id} approved and stock updated.`);
+    if (hasToken && isUuid(id)) {
+      void approveAdjMut(id).unwrap().catch(() => notify("Failed to approve adjustment on server.", "warning"));
+    }
   };
 
   const rejectAdjustment = (id: string) => {
@@ -309,14 +394,21 @@ export function InventoryProvider({ children }: { children: React.ReactNode }) {
       prev.map((a) => (a.id === id ? { ...a, status: "REJECTED", reviewedBy: actorRef.current, reviewedAt: nowIso() } : a))
     );
     notify(`${id} rejected. Stock was not changed.`, "warning");
+    if (hasToken && isUuid(id)) {
+      void rejectAdjMut(id).unwrap().catch(() => notify("Failed to reject adjustment on server.", "warning"));
+    }
   };
 
   /* ---------- batch actions ---------- */
 
-  const setBatchHold: InventoryContextValue["setBatchHold"] = (batchId, hold, reason) =>
+  const setBatchHold: InventoryContextValue["setBatchHold"] = (batchId, hold, reason) => {
     setBatches((prev) =>
       prev.map((b) => (b.id === batchId ? { ...b, hold, holdReason: hold === "NONE" ? undefined : reason } : b))
     );
+    if (hasToken && isUuid(batchId)) {
+      void setHoldMut({ id: batchId, hold, reason }).unwrap().catch(() => notify("Failed to update batch hold on server.", "warning"));
+    }
+  };
 
   const returnToSupplier: InventoryContextValue["returnToSupplier"] = (batchId, quantity, note) => {
     const batch = batches.find((b) => b.id === batchId);
@@ -333,6 +425,9 @@ export function InventoryProvider({ children }: { children: React.ReactNode }) {
       reference: next("SRN-2611-"),
       note,
     });
+    if (hasToken && isUuid(batchId)) {
+      void supReturnMut({ id: batchId, quantity: qty, note }).unwrap().catch(() => notify("Failed to record supplier return on server.", "warning"));
+    }
   };
 
   /* ---------- stock counts ---------- */
@@ -351,10 +446,13 @@ export function InventoryProvider({ children }: { children: React.ReactNode }) {
       { id, title, warehouseId, createdAt: nowIso(), createdBy: actorRef.current, status: "IN_PROGRESS", lines },
       ...prev,
     ]);
+    if (hasToken && isUuid(warehouseId)) {
+      void createCountMut({ title, warehouseId }).unwrap().catch(() => notify("Failed to create stock count on server.", "warning"));
+    }
     return id;
   };
 
-  const setCountedQuantity: InventoryContextValue["setCountedQuantity"] = (countId, batchId, value) =>
+  const setCountedQuantity: InventoryContextValue["setCountedQuantity"] = (countId, batchId, value) => {
     setCounts((prev) =>
       prev.map((c) =>
         c.id === countId
@@ -362,6 +460,10 @@ export function InventoryProvider({ children }: { children: React.ReactNode }) {
           : c
       )
     );
+    if (hasToken && isUuid(countId) && isUuid(batchId)) {
+      void saveCountLinesMut({ id: countId, lines: [{ batchId, countedQuantity: value }] }).unwrap().catch(() => undefined);
+    }
+  };
 
   const completeCount: InventoryContextValue["completeCount"] = (countId) => {
     const count = counts.find((c) => c.id === countId);
@@ -380,6 +482,9 @@ export function InventoryProvider({ children }: { children: React.ReactNode }) {
       else if (adj) posted++;
     }
     setCounts((prev) => prev.map((c) => (c.id === countId ? { ...c, status: "COMPLETED", completedAt: nowIso() } : c)));
+    if (hasToken && isUuid(countId)) {
+      void completeCountMut(countId).unwrap().catch(() => notify("Failed to complete stock count on server.", "warning"));
+    }
     return { posted, pending };
   };
 
@@ -391,6 +496,9 @@ export function InventoryProvider({ children }: { children: React.ReactNode }) {
       { id, fromWarehouseId, toWarehouseId, status: "REQUESTED", requestedAt: nowIso(), requestedBy: actorRef.current, note, lines },
       ...prev,
     ]);
+    if (hasToken && isUuid(fromWarehouseId) && isUuid(toWarehouseId)) {
+      void createTransferMut({ fromWarehouseId, toWarehouseId, lines, note }).unwrap().catch(() => notify("Failed to create transfer on server.", "warning"));
+    }
     return id;
   };
 
@@ -416,7 +524,10 @@ export function InventoryProvider({ children }: { children: React.ReactNode }) {
       });
     }
     setTransfers((prev) => prev.map((x) => (x.id === id ? { ...x, status: "IN_TRANSIT", dispatchedAt: nowIso() } : x)));
-    notify(`${t.id} dispatched. Stock removed from ${warehouseById[t.fromWarehouseId].name}.`);
+    notify(`${t.id} dispatched. Stock removed from ${warehouseById[t.fromWarehouseId]?.name ?? "source"}.`);
+    if (hasToken && isUuid(id)) {
+      void dispatchTransferMut(id).unwrap().catch(() => notify("Failed to dispatch transfer on server.", "warning"));
+    }
   };
 
   const receiveTransfer = (id: string) => {
@@ -471,15 +582,36 @@ export function InventoryProvider({ children }: { children: React.ReactNode }) {
     ]);
     moves.forEach((mv) => logMovement(mv));
     setTransfers((prev) => prev.map((x) => (x.id === id ? { ...x, status: "RECEIVED", receivedAt: nowIso() } : x)));
-    notify(`${t.id} received at ${warehouseById[t.toWarehouseId].name}.`);
+    notify(`${t.id} received at ${warehouseById[t.toWarehouseId]?.name ?? "destination"}.`);
+    if (hasToken && isUuid(id)) {
+      void receiveTransferMut(id).unwrap().catch(() => notify("Failed to receive transfer on server.", "warning"));
+    }
   };
 
   const cancelTransfer = (id: string) => {
     setTransfers((prev) => prev.map((x) => (x.id === id && x.status === "REQUESTED" ? { ...x, status: "CANCELLED" } : x)));
     notify(`${id} cancelled.`, "warning");
+    if (hasToken && isUuid(id)) {
+      void cancelTransferMut(id).unwrap().catch(() => notify("Failed to cancel transfer on server.", "warning"));
+    }
   };
 
-  const addSupplier = (supplier: Supplier) => setSuppliers((prev) => [supplier, ...prev]);
+  const addSupplier = (supplier: Supplier) => {
+    setSuppliers((prev) => [supplier, ...prev]);
+    if (hasToken) {
+      void createSupplierMut({
+        name: supplier.name,
+        companyName: supplier.companyName,
+        contactPerson: supplier.contactPerson,
+        phone: supplier.phone,
+        email: supplier.email,
+        address: supplier.address,
+        creditDays: supplier.creditDays ?? 30,
+      })
+        .unwrap()
+        .catch(() => notify("Failed to save supplier on server.", "warning"));
+    }
+  };
 
   /* ---------- goods receipt ---------- */
 
@@ -565,6 +697,25 @@ export function InventoryProvider({ children }: { children: React.ReactNode }) {
     ]);
     moves.forEach((mv) => logMovement(mv));
 
+    if (hasToken && isUuid(warehouseId) && valid.every((l) => isUuid(l.itemId))) {
+      void receiveStockMut({
+        warehouseId,
+        reference: ref,
+        note,
+        lines: valid.map((l) => ({
+          itemId: l.itemId,
+          batchNumber: l.batchNumber,
+          manufacturingDate: l.manufacturingDate,
+          expiryDate: l.expiryDate,
+          location: l.location,
+          quantity: l.quantity,
+          unitCost: l.unitCost,
+        })),
+      })
+        .unwrap()
+        .catch(() => notify("Stock received locally but server sync failed.", "warning"));
+    }
+
     return {
       reference: ref,
       lines: valid.length,
@@ -610,10 +761,68 @@ export function InventoryProvider({ children }: { children: React.ReactNode }) {
         note: "Opening stock entered with the new product",
       });
     }
+    if (hasToken) {
+      void createProductMut({
+        sku: item.sku,
+        nameEn: item.name,
+        nameBn: item.nameBn,
+        genericName: item.genericName,
+        medicineType: item.medicineType,
+        strength: item.strength,
+        dosageForm: item.dosageForm,
+        dgdaRegNo: item.dgdaRegNo,
+        barcode: item.barcode,
+        baseUnit: item.baseUnit,
+        packUnit: item.packUnit,
+        unitsPerPack: item.unitsPerPack,
+        mrp: item.mrp,
+        basePurchasePrice: item.costPrice,
+        baseSellingPrice: item.sellingPrice,
+        vatPct: item.vatPct ?? 0,
+        maxPromotionalDiscountPct: item.maxDiscountPct ?? 0,
+        minOrderQty: item.minOrderQty ?? 1,
+        reorderLevel: item.reorderLevel,
+        minStockLevel: item.minStockLevel ?? 50,
+        maxStockLevel: item.maxStockLevel ?? 5000,
+        leadTimeDays: item.leadTimeDays,
+        isPrescriptionRequired: item.isPrescriptionRequired ?? true,
+        isControlled: item.isControlled ?? false,
+        isColdChain: item.isColdChain,
+        storageCondition: item.storageCondition,
+        description: item.description,
+        status: item.status ?? "ACTIVE",
+        isActive: item.isActive,
+        openingStock: opening && isUuid(opening.warehouseId) ? opening : undefined,
+      })
+        .unwrap()
+        .catch(() => undefined);
+    }
   };
 
-  const updateItem: InventoryContextValue["updateItem"] = (id, patch) =>
+  const updateItem: InventoryContextValue["updateItem"] = (id, patch) => {
     setItems((prev) => prev.map((i) => (i.id === id ? { ...i, ...patch } : i)));
+    if (hasToken && isUuid(id)) {
+      void updateProductMut({
+        id,
+        body: {
+          ...(patch.name !== undefined ? { nameEn: patch.name } : {}),
+          ...(patch.nameBn !== undefined ? { nameBn: patch.nameBn } : {}),
+          ...(patch.genericName !== undefined ? { genericName: patch.genericName } : {}),
+          ...(patch.mrp !== undefined ? { mrp: patch.mrp } : {}),
+          ...(patch.costPrice !== undefined ? { basePurchasePrice: patch.costPrice } : {}),
+          ...(patch.sellingPrice !== undefined ? { baseSellingPrice: patch.sellingPrice } : {}),
+          ...(patch.reorderLevel !== undefined ? { reorderLevel: patch.reorderLevel } : {}),
+          ...(patch.isActive !== undefined ? { isActive: patch.isActive } : {}),
+          ...(patch.status !== undefined ? { status: patch.status } : {}),
+          ...(patch.description !== undefined ? { description: patch.description } : {}),
+          ...(patch.isColdChain !== undefined ? { isColdChain: patch.isColdChain } : {}),
+          ...(patch.isPrescriptionRequired !== undefined ? { isPrescriptionRequired: patch.isPrescriptionRequired } : {}),
+        },
+      })
+        .unwrap()
+        .catch(() => notify("Failed to update product on server.", "warning"));
+    }
+  };
 
   const allocateFefo: InventoryContextValue["allocateFefo"] = (itemId, baseQty, warehouseId = "wh-01", taken = {}) => {
     const out: { batchId: string; quantity: number }[] = [];

@@ -282,7 +282,7 @@ export default function InventoryOverviewPage() {
             {canReceive && (
               <button onClick={() => setReceiveFor("")} className={cn(btn.primary, "shrink-0")}>
                 <PackagePlus className="size-4" aria-hidden />
-                Receive stock
+                Add stock
               </button>
             )}
             {can("catalog", "create") && (
@@ -406,10 +406,10 @@ export default function InventoryOverviewPage() {
                               <button
                                 onClick={() => setReceiveFor(item.id)}
                                 className={cn(btn.small, "border-emerald-200 text-emerald-700 hover:bg-emerald-50")}
-                                aria-label={`Receive stock for ${item.name}`}
+                                aria-label={`Add stock for ${item.name}`}
                               >
                                 <PackagePlus className="size-3.5" aria-hidden />
-                                Receive
+                                Add stock
                               </button>
                             )}
                             <button onClick={() => setAdjustFor({ itemId: item.id })} className={btn.small}>
@@ -447,7 +447,7 @@ export default function InventoryOverviewPage() {
                                               onClick={() => setReceiveFor(item.id)}
                                               className="ml-1.5 font-medium text-brand-blue hover:underline"
                                             >
-                                              Receive stock
+                                              Add stock
                                             </button>
                                           )}
                                         </td>

@@ -50,7 +50,10 @@ export function RiderShell({ children }: { children: React.ReactNode }) {
     );
   }
 
-  const ownRider = currentUser.riderId ? riderById[currentUser.riderId] : undefined;
+  // Until the rider screens read riders from the API, match the signed-in rider by id, then by phone.
+  const ownRider = currentUser.riderId
+    ? riderById[currentUser.riderId] ?? riders.find((r) => r.phone.replace(/\D/g, "").slice(-10) === currentUser.phone.replace(/\D/g, "").slice(-10))
+    : undefined;
   const rider = ownRider ?? riderById[viewAs];
   const isAdminView = !ownRider;
   const custody = returns.filter((r) => r.riderId === rider?.id && r.status === "IN_TRANSIT").length;

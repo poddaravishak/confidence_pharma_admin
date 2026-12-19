@@ -8,8 +8,11 @@ import { StockMovementType } from "@/lib/types";
 import { MOVEMENT_META, formatBase, formatDateTime, formatPacks } from "@/lib/inventory";
 import { cn, formatCurrency } from "@/lib/utils";
 import { Badge, Card, EmptyState, FilterPills, SearchInput, StatCard, btn, inputClass } from "@/components/ui";
-import { Pagination, usePagination } from "@/components/ui/pagination";
+import { Pagination, usePagination, useServerPagination } from "@/components/ui/pagination";
 import { useInventory } from "@/components/inventory/InventoryProvider";
+import { useAppSelector } from "@/lib/redux/hooks";
+import { useMovementsQuery } from "@/lib/api/inventoryApi";
+import { useDebounced } from "@/lib/hooks/useDebounced";
 import { ConversionLadder } from "@/components/units";
 
 type Group = "ALL" | "IN" | "OUT" | "LOSS" | "TRANSFER";
@@ -32,10 +35,24 @@ export default function MovementsPage() {
 function MovementsView() {
   const params = useSearchParams();
   const { movements, items, itemById, batchById, warehouseById, warehouseFilter } = useInventory();
+  const hasToken = useAppSelector((s) => Boolean(s.auth.accessToken));
 
   const [group, setGroup] = useState<Group>("ALL");
   const [itemId, setItemId] = useState(params.get("item") ?? "ALL");
   const [query, setQuery] = useState("");
+  const debouncedQ = useDebounced(query, 250);
+
+  const serverPager = useServerPagination({ itemLabel: "movements", resetKey: [group, debouncedQ, itemId, warehouseFilter] });
+  const serverRes = useMovementsQuery(
+    {
+      ...serverPager.args,
+      q: debouncedQ || undefined,
+      warehouseId: warehouseFilter === "ALL" ? undefined : warehouseFilter,
+      productId: itemId === "ALL" ? undefined : itemId,
+      direction: group === "IN" ? "in" : group === "OUT" ? "out" : undefined,
+    },
+    { skip: !hasToken }
+  );
 
   const scoped = useMemo(
     () =>
@@ -51,13 +68,16 @@ function MovementsView() {
       if (group !== "ALL" && !GROUPS[group].includes(m.type)) return false;
       if (!q) return true;
       const b = batchById[m.batchId];
-      return [m.reference, m.performedBy, m.note ?? "", b?.batchNumber ?? "", itemById[m.itemId].name].some((f) =>
+      return [m.reference, m.performedBy, m.note ?? "", b?.batchNumber ?? "", itemById[m.itemId]?.name ?? ""].some((f) =>
         f.toLowerCase().includes(q)
       );
     });
   }, [scoped, group, query, batchById, itemById]);
 
-  const pager = usePagination(rows, { itemLabel: "movements", resetKey: [group, query, itemId] });
+  const localPager = usePagination(rows, { itemLabel: "movements", resetKey: [group, query, itemId] });
+  const useServer = hasToken && Boolean(serverRes.data) && group !== "LOSS" && group !== "TRANSFER";
+  const visibleRows = useServer ? serverRes.data!.items : localPager.items;
+  const paginationProps = useServer ? serverPager.props(serverRes.data!.meta.total) : localPager.props;
 
   const totals = useMemo(() => {
     let inValue = 0;
@@ -172,7 +192,7 @@ function MovementsView() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {pager.items.map((m) => {
+                {visibleRows.map((m) => {
                   const item = itemById[m.itemId];
                   const meta = MOVEMENT_META[m.type];
                   return (
@@ -182,11 +202,11 @@ function MovementsView() {
                         <Badge className={meta.badge}>{meta.label}</Badge>
                       </td>
                       <td className="px-3 py-3">
-                        <p className="font-medium text-apptext-primary">{item.name}</p>
-                        <p className="font-mono text-xs text-slate-500">{batchById[m.batchId]?.batchNumber}</p>
+                        <p className="font-medium text-apptext-primary">{item?.name ?? (m as { productName?: string }).productName ?? m.itemId}</p>
+                        <p className="font-mono text-xs text-slate-500">{batchById[m.batchId]?.batchNumber ?? (m as { batchNumber?: string }).batchNumber}</p>
                         {m.note && <p className="mt-0.5 max-w-xs text-xs text-apptext-secondary">{m.note}</p>}
                       </td>
-                      <td className="px-3 py-3 text-xs text-apptext-secondary">{warehouseById[m.warehouseId].name}</td>
+                      <td className="px-3 py-3 text-xs text-apptext-secondary">{warehouseById[m.warehouseId]?.name ?? (m as { warehouseName?: string }).warehouseName}</td>
                       <td
                         className={cn(
                           "whitespace-nowrap px-3 py-3 text-right font-semibold tabular-nums",
@@ -194,8 +214,8 @@ function MovementsView() {
                         )}
                       >
                         {m.quantity > 0 ? "+" : "−"}
-                        {formatBase(Math.abs(m.quantity), item)}
-                        {formatPacks(Math.abs(m.quantity), item) !== formatBase(Math.abs(m.quantity), item) && (
+                        {item ? formatBase(Math.abs(m.quantity), item) : Math.abs(m.quantity)}
+                        {item && formatPacks(Math.abs(m.quantity), item) !== formatBase(Math.abs(m.quantity), item) && (
                           <span className="block text-xs font-normal text-slate-500">{formatPacks(Math.abs(m.quantity), item)}</span>
                         )}
                       </td>
@@ -211,7 +231,7 @@ function MovementsView() {
             </table>
           </div>
         )}
-        <Pagination {...pager.props} />
+        <Pagination {...paginationProps} />
       </Card>
     </>
   );

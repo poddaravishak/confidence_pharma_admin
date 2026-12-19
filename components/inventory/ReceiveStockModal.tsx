@@ -2,16 +2,22 @@
 
 import { FormSelect } from "@/components/ui/select";
 import React, { useMemo, useState } from "react";
-import { AlertTriangle, Info, PackagePlus, Plus, Snowflake, Split, Trash2 } from "lucide-react";
-import { PurchaseOrder } from "@/lib/types";
-import { daysUntil, formatBase, formatDay } from "@/lib/inventory";
-import { PURCHASE_TODAY, linePendingBase } from "@/lib/purchases";
-import { defaultPurchaseLevel, findLevel, qtyText, unitLevels } from "@/lib/units";
+import { AlertTriangle, Boxes, HandCoins, Info, PackagePlus, Plus, ReceiptText, Snowflake, Split, Tag, Trash2, Wallet } from "lucide-react";
+import { InventoryItem, PurchaseOrder, SupplierPaymentMethod } from "@/lib/types";
+import { computeItemStock, daysUntil, formatBase, formatDay } from "@/lib/inventory";
+import { PAYMENT_METHOD_META, PURCHASE_TODAY, linePendingBase, supplierSummary } from "@/lib/purchases";
+import { availableIn, defaultPurchaseLevel, findLevel, qtyText, unitLevels } from "@/lib/units";
 import { cn, formatCurrency } from "@/lib/utils";
 import { Field, Modal, btn, inputClass } from "@/components/ui";
 import { UnitQty, UnitQuantityInput, unitQtyToBase } from "@/components/units";
 import { findReceivingBatch, useInventory } from "./InventoryProvider";
 import { usePurchases } from "@/components/purchases/PurchaseProvider";
+import { useCatalog } from "@/components/catalog/CatalogProvider";
+import { useAppStore } from "@/lib/store/AppStore";
+
+const round2 = (n: number) => Math.round(n * 100) / 100;
+/** Per-base prices keep 4 decimals so pack prices (base × factor) come back exact. */
+const round4 = (n: number) => Math.round(n * 10000) / 10000;
 
 interface Line {
   key: string;
@@ -25,6 +31,8 @@ interface Line {
   qty: UnitQty;
   /** Cost of ONE of the chosen unit. null = the unit's catalog cost (direct mode). */
   rate: number | null;
+  /** New selling price of ONE of the chosen unit. null = keep the current price. */
+  sellPrice: number | null;
 }
 
 let lineSeq = 0;
@@ -37,6 +45,7 @@ const blankLine = (patch: Partial<Line> = {}): Line => ({
   location: "",
   qty: { qty: 0, levelId: "base" },
   rate: null,
+  sellPrice: null,
   ...patch,
 });
 
@@ -59,9 +68,11 @@ export function ReceiveStockModal({
   onClose: () => void;
   onReceived?: (ids: { poId: string; grnId: string }) => void;
 }) {
-  const { items, itemById, suppliers, supplierById, warehouses, warehouseById, warehouseFilter, batches, notify } =
+  const { items, itemById, suppliers, supplierById, warehouses, warehouseById, warehouseFilter, batches, notify, updateItem } =
     useInventory();
-  const { receivePurchaseOrder, recordDirectPurchase } = usePurchases();
+  const { receivePurchaseOrder, recordDirectPurchase, recordPayment, purchaseOrders, payments } = usePurchases();
+  const { productById, recordPrice } = useCatalog();
+  const { currentUser, logAudit } = useAppStore();
   const po = purchaseOrder;
 
   const [warehouseId, setWarehouseId] = useState(
@@ -75,6 +86,23 @@ export function ReceiveStockModal({
   const [date, setDate] = useState(PURCHASE_TODAY);
   const [note, setNote] = useState("");
   const [touched, setTouched] = useState(false);
+  // Payment to the supplier made at the time of receiving.
+  const [paidNow, setPaidNow] = useState(0);
+  const [payMethod, setPayMethod] = useState<SupplierPaymentMethod>("CASH");
+  const [payRef, setPayRef] = useState("");
+
+  /** Newest received purchase price per base unit, by item. */
+  const lastPurchase = useMemo(() => {
+    const map: Record<string, { baseCost: number; date: string }> = {};
+    for (const order of purchaseOrders)
+      for (const rc of order.receipts)
+        for (const rl of rc.lines) {
+          if (rl.quantity <= 0) continue;
+          const cur = map[rl.itemId];
+          if (!cur || rc.date >= cur.date) map[rl.itemId] = { baseCost: rl.value / rl.quantity, date: rc.date };
+        }
+    return map;
+  }, [purchaseOrders]);
 
   const poLineById = useMemo(() => Object.fromEntries((po?.lines ?? []).map((l) => [l.id, l])), [po]);
 
@@ -139,7 +167,7 @@ export function ReceiveStockModal({
       const expiryClash = l.expiryDate ? sameNo.find((b) => b.expiryDate !== l.expiryDate) : undefined;
 
       const errors = skipped
-        ? { item: "", batch: "", expiry: "", mfg: "", qty: "", rate: "", cold: "" }
+        ? { item: "", batch: "", expiry: "", mfg: "", qty: "", rate: "", cold: "", sell: "" }
         : {
             item: !item ? "Choose a product" : "",
             batch: !l.batchNumber.trim() ? "Enter the batch number from the box" : "",
@@ -164,11 +192,28 @@ export function ReceiveStockModal({
                   : "",
             rate: rate < 0 ? "Rate can’t be negative" : "",
             cold: item?.isColdChain && warehouse && !warehouse.hasColdRoom ? `${warehouse.name} has no cold room` : "",
+            sell: "",
           };
+      // Prices as the catalog shows them (seeded pack prices included).
+      const product: InventoryItem | undefined = item ? productById[item.id] ?? item : undefined;
+      const priceLevel = product && level ? findLevel(product, { name: level.name, factor: level.factor }) : undefined;
+      const currentSell = level ? priceLevel?.price ?? level.price : 0;
+      const sell = l.sellPrice ?? currentSell;
+      const mrp = level ? priceLevel?.mrp ?? level.mrp : 0;
+      const factor = level?.factor ?? 1;
+      const last = item ? lastPurchase[item.id] : undefined;
+      const lastCost = item ? round2((last ? last.baseCost : item.costPrice) * factor) : 0;
+      const inStock = item ? computeItemStock(item, batches).sellable : 0;
+      const purchasePrice = poLine ? round2((poLine.rate / poLine.factor) * factor) : rate;
+      if (!skipped) errors.sell = item && sell <= 0 ? "Enter the selling price" : "";
+
       const valid = Object.values(errors).every((e) => !e);
-      return { line: l, item, poLine, level, rate, base, total, skipped, pending, expDays, topUp, errors, valid };
+      return {
+        line: l, item, poLine, level, rate, base, total, skipped, pending, expDays, topUp, errors, valid,
+        product, currentSell, sell, mrp, lastCost, lastDate: last?.date, inStock, purchasePrice,
+      };
     });
-  }, [lines, itemById, poLineById, batches, warehouseId, warehouse]);
+  }, [lines, itemById, poLineById, batches, warehouseId, warehouse, productById, lastPurchase]);
 
   const active = rows.filter((r) => !r.skipped);
   const allValid = active.length > 0 && rows.every((r) => r.valid);
@@ -176,9 +221,74 @@ export function ReceiveStockModal({
   const refError = !reference.trim() ? "Enter the supplier invoice or challan number" : "";
   const dateError = date > PURCHASE_TODAY ? "Receipt date can’t be in the future" : po && date < po.orderDate ? "Before the order date" : "";
 
+  /* ---------- payment ---------- */
+  const billTotal = round2(grandTotal);
+  const paying = round2(Math.max(0, paidNow || 0));
+  const dueNow = Math.max(0, round2(billTotal - paying));
+  const paySupplierId = po?.supplierId ?? supplierId;
+  const paySupplier = supplierById[paySupplierId];
+  const supplierDueBefore = paySupplier ? supplierSummary(paySupplier, purchaseOrders, payments).balance : 0;
+  const supplierDueAfter = round2(supplierDueBefore + dueNow);
+  const payError = paying > billTotal ? `Can’t pay more than the bill (${formatCurrency(billTotal)})` : "";
+  const methodMeta = PAYMENT_METHOD_META[payMethod];
+
+  /** Save the new purchase / selling price on each product (one update per product, last line wins). */
+  const applyPrices = (grnId: string) => {
+    const byItem = new Map<string, (typeof active)[number]>();
+    for (const r of active) if (r.item && r.level) byItem.set(r.item.id, r);
+    for (const r of byItem.values()) {
+      const product = r.product!;
+      const level = r.level!;
+      const newBaseSell = round4(r.sell / level.factor);
+      const newBaseCost = round4(r.purchasePrice / level.factor);
+      const sellChanged = Math.abs(r.sell - r.currentSell) >= 0.005;
+      const costChanged = Math.abs(newBaseCost - product.costPrice) >= 0.0001;
+      if (!sellChanged && !costChanged) continue;
+
+      const patch: Partial<InventoryItem> = { costPrice: newBaseCost };
+      if (sellChanged) {
+        // Every unit (strip, box, carton…) and quantity tier moves by the same ratio;
+        // the unit entered here gets exactly the price typed.
+        const ratio = r.currentSell > 0 ? r.sell / r.currentSell : 1;
+        const scaleTiers = <T extends { unitPrice: number }>(tiers?: T[]) =>
+          tiers?.map((t) => ({ ...t, unitPrice: round2(t.unitPrice * ratio) }));
+        patch.sellingPrice = level.isBase ? r.sell : round4(product.sellingPrice * ratio);
+        if (product.packSizes?.length)
+          patch.packSizes = product.packSizes.map((ps) => ({
+            ...ps,
+            packSellingPrice:
+              Math.round(ps.multiplierToBase) === level.factor
+                ? r.sell
+                : ps.packSellingPrice > 0
+                  ? round2(ps.packSellingPrice * ratio)
+                  : ps.packSellingPrice,
+            pricingTiers: scaleTiers(ps.pricingTiers),
+          }));
+        if (product.pricingTiers?.length) patch.pricingTiers = scaleTiers(product.pricingTiers);
+        // Legacy items without pack sizes derive pack prices from the base price.
+        if (!product.packSizes?.length && !level.isBase) patch.sellingPrice = newBaseSell;
+      }
+      updateItem(product.id, patch);
+      recordPrice(product.id, {
+        at: new Date().toISOString(),
+        by: currentUser?.name ?? "Staff",
+        costPrice: newBaseCost,
+        sellingPrice: patch.sellingPrice ?? product.sellingPrice,
+        mrp: product.mrp,
+        note: `Stock received (${grnId}). Was ${formatCurrency(r.lastCost)} buy / ${formatCurrency(r.currentSell)} sell per ${level.name.toLowerCase()}`,
+      });
+      if (sellChanged)
+        logAudit(
+          "PRICE_UPDATED",
+          "CATALOG",
+          `${product.name}: selling price per ${level.name.toLowerCase()} ${formatCurrency(r.currentSell)} → ${formatCurrency(r.sell)} on receiving ${grnId}.`
+        );
+    }
+  };
+
   const submit = () => {
     setTouched(true);
-    if (!allValid || refError || dateError) return;
+    if (!allValid || refError || dateError || payError) return;
     let ids: { poId: string; grnId: string } | null = null;
 
     if (po) {
@@ -231,11 +341,23 @@ export function ReceiveStockModal({
       notify("Could not receive this delivery — check the quantities and try again.", "warning");
       return;
     }
+    applyPrices(ids.grnId);
+    if (paying > 0)
+      recordPayment({
+        supplierId: paySupplierId,
+        purchaseOrderId: ids.poId,
+        date,
+        amount: paying,
+        method: payMethod,
+        reference: payRef,
+        note: `Paid when receiving ${ids.grnId}`,
+      });
+    const money = `bill ${formatCurrency(billTotal)} · paid ${formatCurrency(paying)} · due ${formatCurrency(dueNow)}`;
     const one = active.length === 1 ? active[0] : null;
     notify(
       one
-        ? `${ids.grnId}: ${one.item!.name} +${formatBase(one.base, one.item!)} received into ${warehouse.code} · bill ${formatCurrency(grandTotal)}.`
-        : `${ids.grnId}: ${active.length} lines received into ${warehouse.code} · bill ${formatCurrency(grandTotal)}.`
+        ? `${ids.grnId}: ${one.item!.name} +${formatBase(one.base, one.item!)} received into ${warehouse.code} · ${money}.`
+        : `${ids.grnId}: ${active.length} lines received into ${warehouse.code} · ${money}.`
     );
     onReceived?.(ids);
     onClose();
@@ -243,7 +365,7 @@ export function ReceiveStockModal({
 
   return (
     <Modal
-      title={po ? `Receive goods · ${po.id}` : "Receive stock (direct purchase)"}
+      title={po ? `Receive goods · ${po.id}` : "Add stock"}
       subtitle={
         po
           ? `${supplierById[po.supplierId]?.name ?? ""} — enter what actually arrived. Leave a line at 0 if it didn’t come in this delivery.`
@@ -255,14 +377,19 @@ export function ReceiveStockModal({
         <>
           <p className="mr-auto self-center text-sm text-apptext-secondary">
             {active.length} {active.length === 1 ? "line" : "lines"} · bill{" "}
-            <span className="font-semibold tabular-nums text-apptext-primary">{formatCurrency(grandTotal)}</span>
+            <span className="font-semibold tabular-nums text-apptext-primary">{formatCurrency(billTotal)}</span>
+            {billTotal > 0 && (
+              <>
+                {" "}· due <span className="font-semibold tabular-nums text-amber-700">{formatCurrency(dueNow)}</span>
+              </>
+            )}
           </p>
           <button onClick={onClose} className={btn.secondary}>
             Cancel
           </button>
-          <button onClick={submit} className={btn.primary} disabled={touched && (!allValid || !!refError || !!dateError)}>
+          <button onClick={submit} className={btn.primary} disabled={touched && (!allValid || !!refError || !!dateError || !!payError)}>
             <PackagePlus className="size-4" aria-hidden />
-            Receive into stock
+            Add to stock
           </button>
         </>
       }
@@ -389,6 +516,7 @@ export function ReceiveStockModal({
                               itemId: ev.target.value,
                               qty: { qty: l.qty.qty, levelId: nextItem ? defaultPurchaseLevel(nextItem).id : "base" },
                               rate: null,
+                              sellPrice: null,
                             });
                           }}
                           className={inputClass}
@@ -409,7 +537,13 @@ export function ReceiveStockModal({
                         <UnitQuantityInput
                           item={item}
                           value={l.qty}
-                          onChange={(qty) => setLine(l.key, { qty, rate: poLine || qty.levelId === l.qty.levelId ? l.rate : null })}
+                          onChange={(qty) =>
+                            setLine(l.key, {
+                              qty,
+                              rate: poLine || qty.levelId === l.qty.levelId ? l.rate : null,
+                              sellPrice: qty.levelId === l.qty.levelId ? l.sellPrice : null,
+                            })
+                          }
                           invalid={touched && !!errors.qty}
                         />
                       ) : (
@@ -417,27 +551,6 @@ export function ReceiveStockModal({
                       )
                     }
                   </Field>
-                  {!poLine && (
-                    <Field
-                      label={`Rate per ${r.level ? r.level.name.toLowerCase() : "unit"} (৳)`}
-                      error={e("rate")}
-                      hint={r.total > 0 ? `Line total ${formatCurrency(r.total)}` : undefined}
-                    >
-                      {(id) => (
-                        <input
-                          id={id}
-                          type="number"
-                          min={0}
-                          step="0.01"
-                          inputMode="decimal"
-                          disabled={!item}
-                          value={item ? (l.rate ?? r.level?.cost ?? 0) : ""}
-                          onChange={(ev) => setLine(l.key, { rate: Math.max(0, Number(ev.target.value) || 0) })}
-                          className={cn(inputClass, "tabular-nums")}
-                        />
-                      )}
-                    </Field>
-                  )}
                   <Field label="Batch no." error={e("batch")}>
                     {(id) => (
                       <input
@@ -480,7 +593,7 @@ export function ReceiveStockModal({
                       />
                     )}
                   </Field>
-                  <Field label="Rack / location" hint={poLine && r.total > 0 ? `Value ${formatCurrency(r.total)}` : "Optional"}>
+                  <Field label="Rack / location" hint="Optional" className={poLine ? undefined : "lg:col-span-2"}>
                     {(id) => (
                       <input
                         id={id}
@@ -492,6 +605,27 @@ export function ReceiveStockModal({
                     )}
                   </Field>
                 </div>
+
+                {item && r.level && !r.skipped && (
+                  <PriceSection
+                    unit={r.level.name}
+                    inStock={r.inStock}
+                    stockText={formatBase(r.inStock, item)}
+                    perUnitFactor={r.level.factor}
+                    lastCost={r.lastCost}
+                    lastDate={r.lastDate}
+                    currentSell={r.currentSell}
+                    mrp={r.mrp}
+                    purchasePrice={r.purchasePrice}
+                    sell={r.sell}
+                    lineTotal={r.total}
+                    fromOrder={!!poLine}
+                    sellError={e("sell")}
+                    rateError={e("rate")}
+                    onPurchasePrice={(v) => setLine(l.key, { rate: v })}
+                    onSell={(v) => setLine(l.key, { sellPrice: v })}
+                  />
+                )}
 
                 {item && !r.skipped && (r.topUp || item.isColdChain) && (
                   <div className="mt-3 flex flex-wrap gap-2 text-xs">
@@ -521,6 +655,25 @@ export function ReceiveStockModal({
           </button>
         )}
 
+        {(active.length > 0 || !po) && (
+          <PaymentSection
+            supplierName={paySupplier?.name ?? "the supplier"}
+            bill={billTotal}
+            paying={paying}
+            due={dueNow}
+            dueBefore={supplierDueBefore}
+            dueAfter={supplierDueAfter}
+            paidNow={paidNow}
+            onPaidNow={setPaidNow}
+            method={payMethod}
+            onMethod={setPayMethod}
+            reference={payRef}
+            onReference={setPayRef}
+            refLabel={methodMeta.refLabel}
+            error={payError}
+          />
+        )}
+
         <Field label="Note" hint="Optional — goes into the stock ledger.">
           {(id) => (
             <input
@@ -533,7 +686,7 @@ export function ReceiveStockModal({
           )}
         </Field>
 
-        {touched && (!allValid || refError || dateError) && (
+        {touched && (!allValid || refError || dateError || payError) && (
           <p className="flex items-center gap-2 rounded-lg bg-rose-50 p-2.5 text-sm text-rose-700">
             <AlertTriangle className="size-4 shrink-0" aria-hidden />
             {active.length === 0 ? "Enter the quantity received for at least one item." : "Fix the highlighted fields before receiving."}
@@ -541,5 +694,300 @@ export function ReceiveStockModal({
         )}
       </div>
     </Modal>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* Price info + new prices for one line                                */
+/* ------------------------------------------------------------------ */
+
+function Stat({
+  icon,
+  label,
+  value,
+  sub,
+  tone,
+}: {
+  icon: React.ReactNode;
+  label: string;
+  value: React.ReactNode;
+  sub?: React.ReactNode;
+  tone: "sky" | "violet" | "emerald" | "amber" | "slate" | "rose";
+}) {
+  const tones = {
+    sky: "bg-sky-50 text-sky-700 ring-sky-100",
+    violet: "bg-violet-50 text-violet-700 ring-violet-100",
+    emerald: "bg-emerald-50 text-emerald-700 ring-emerald-100",
+    amber: "bg-amber-50 text-amber-700 ring-amber-100",
+    slate: "bg-slate-50 text-slate-600 ring-slate-100",
+    rose: "bg-rose-50 text-rose-700 ring-rose-100",
+  } as const;
+  return (
+    <div className={cn("rounded-xl p-3 ring-1", tones[tone])}>
+      <p className="flex items-center gap-1.5 text-xs font-medium">
+        {icon}
+        {label}
+      </p>
+      <p className="mt-1 text-lg font-semibold tabular-nums text-apptext-primary">{value}</p>
+      {sub && <p className="mt-0.5 text-xs text-apptext-secondary">{sub}</p>}
+    </div>
+  );
+}
+
+const moneyInput = (value: number, onChange: (v: number) => void, props: { id: string; disabled?: boolean; invalid?: boolean }) => (
+  <div className="relative">
+    <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-sm text-slate-400">৳</span>
+    <input
+      id={props.id}
+      type="number"
+      min={0}
+      step="0.01"
+      inputMode="decimal"
+      disabled={props.disabled}
+      value={Number.isFinite(value) ? value : 0}
+      onFocus={(e) => e.target.select()}
+      onChange={(e) => onChange(Math.max(0, Number(e.target.value) || 0))}
+      className={cn(inputClass, "pl-7 tabular-nums", props.invalid && "border-rose-300")}
+    />
+  </div>
+);
+
+function PriceSection({
+  unit,
+  inStock,
+  stockText,
+  perUnitFactor,
+  lastCost,
+  lastDate,
+  currentSell,
+  mrp,
+  purchasePrice,
+  sell,
+  lineTotal,
+  fromOrder,
+  sellError,
+  rateError,
+  onPurchasePrice,
+  onSell,
+}: {
+  unit: string;
+  inStock: number;
+  stockText: string;
+  perUnitFactor: number;
+  lastCost: number;
+  lastDate?: string;
+  currentSell: number;
+  mrp: number;
+  purchasePrice: number;
+  sell: number;
+  lineTotal: number;
+  fromOrder: boolean;
+  sellError?: string;
+  rateError?: string;
+  onPurchasePrice: (v: number) => void;
+  onSell: (v: number) => void;
+}) {
+  const u = unit.toLowerCase();
+  const inUnit = availableIn(inStock, { factor: perUnitFactor } as Parameters<typeof availableIn>[1]);
+  const profit = round2(sell - purchasePrice);
+  const profitPct = purchasePrice > 0 ? Math.round((profit / purchasePrice) * 1000) / 10 : null;
+  const sellChanged = Math.abs(sell - currentSell) >= 0.005;
+  const costDiff = round2(purchasePrice - lastCost);
+
+  return (
+    <div className="mt-4 space-y-3 rounded-xl bg-slate-50/70 p-3 ring-1 ring-slate-100">
+      {/* What we have now */}
+      <div className="grid gap-2 sm:grid-cols-3">
+        <Stat
+          tone={inStock > 0 ? "sky" : "rose"}
+          icon={<Boxes className="size-3.5" aria-hidden />}
+          label="In stock now"
+          value={qtyText(inUnit, unit)}
+          sub={perUnitFactor > 1 ? stockText : inStock > 0 ? "Ready to sell" : "Nothing in stock"}
+        />
+        <Stat
+          tone="violet"
+          icon={<ReceiptText className="size-3.5" aria-hidden />}
+          label="Last purchase price"
+          value={formatCurrency(lastCost)}
+          sub={`per ${u}${lastDate ? ` · ${formatDay(lastDate)}` : ""}`}
+        />
+        <Stat
+          tone="emerald"
+          icon={<Tag className="size-3.5" aria-hidden />}
+          label="Current selling price"
+          value={formatCurrency(currentSell)}
+          sub={`per ${u}${mrp > 0 ? ` · MRP ${formatCurrency(mrp)}` : ""}`}
+        />
+      </div>
+
+      {/* New prices */}
+      <div className="grid gap-3 sm:grid-cols-3">
+        <Field
+          label={`New purchase price per ${u}`}
+          error={rateError}
+          hint={
+            fromOrder
+              ? "From the purchase order"
+              : costDiff !== 0 && lastCost > 0 ? (
+                  <span className={costDiff > 0 ? "text-rose-600" : "text-emerald-700"}>
+                    {costDiff > 0 ? "▲" : "▼"} {formatCurrency(Math.abs(costDiff))} vs last time
+                  </span>
+                ) : (
+                  "Same as last time"
+                )
+          }
+        >
+          {(id) => moneyInput(purchasePrice, onPurchasePrice, { id, disabled: fromOrder, invalid: !!rateError })}
+        </Field>
+        <Field
+          label={`Selling price per ${u}`}
+          error={sellError}
+          hint={
+            sellChanged ? (
+              <span className="text-brand-blue">New price for this product everywhere (was {formatCurrency(currentSell)})</span>
+            ) : (
+              "Change it to update the product price"
+            )
+          }
+        >
+          {(id) => moneyInput(sell, onSell, { id, invalid: !!sellError })}
+        </Field>
+        <div
+          className={cn(
+            "flex flex-col justify-center rounded-xl px-3 py-2 ring-1",
+            profit < 0 ? "bg-rose-50 ring-rose-100" : "bg-emerald-50/70 ring-emerald-100"
+          )}
+        >
+          <p className={cn("text-xs font-medium", profit < 0 ? "text-rose-700" : "text-emerald-700")}>
+            {profit < 0 ? "Loss" : "Profit"} per {u}
+          </p>
+          <p className="text-lg font-semibold tabular-nums text-apptext-primary">
+            {formatCurrency(Math.abs(profit))}
+            {profitPct !== null && <span className="ml-1.5 text-xs font-medium text-apptext-secondary">({profitPct}%)</span>}
+          </p>
+          <p className="text-xs text-apptext-secondary">Line total {formatCurrency(lineTotal)}</p>
+        </div>
+      </div>
+
+      {mrp > 0 && sell > mrp && (
+        <p className="flex items-center gap-1.5 rounded-lg bg-amber-50 px-2.5 py-1.5 text-xs text-amber-800">
+          <AlertTriangle className="size-3.5 shrink-0" aria-hidden />
+          Selling price is above the MRP ({formatCurrency(mrp)} per {u}).
+        </p>
+      )}
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* Pay the supplier now / keep the rest as due                         */
+/* ------------------------------------------------------------------ */
+
+const METHODS: SupplierPaymentMethod[] = ["CASH", "BKASH", "NAGAD", "BANK_TRANSFER", "CHEQUE"];
+
+function PaymentSection({
+  supplierName,
+  bill,
+  paying,
+  due,
+  dueBefore,
+  dueAfter,
+  paidNow,
+  onPaidNow,
+  method,
+  onMethod,
+  reference,
+  onReference,
+  refLabel,
+  error,
+}: {
+  supplierName: string;
+  bill: number;
+  paying: number;
+  due: number;
+  dueBefore: number;
+  dueAfter: number;
+  paidNow: number;
+  onPaidNow: (v: number) => void;
+  method: SupplierPaymentMethod;
+  onMethod: (m: SupplierPaymentMethod) => void;
+  reference: string;
+  onReference: (v: string) => void;
+  refLabel: string;
+  error: string;
+}) {
+  return (
+    <section className="space-y-3 rounded-xl border border-slate-200 p-3 sm:p-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h3 className="flex items-center gap-1.5 text-sm font-semibold text-apptext-primary">
+            <Wallet className="size-4 text-brand-blue" aria-hidden />
+            Payment to {supplierName}
+          </h3>
+          <p className="text-xs text-apptext-secondary">Enter what you pay now. The rest is saved as due to this supplier.</p>
+        </div>
+        <div className="flex gap-1.5">
+          <button type="button" className={btn.small} onClick={() => onPaidNow(bill)} disabled={bill <= 0}>
+            Pay full
+          </button>
+          <button type="button" className={btn.small} onClick={() => onPaidNow(0)}>
+            Pay later
+          </button>
+        </div>
+      </div>
+
+      <div className="grid gap-2 sm:grid-cols-3">
+        <Stat tone="slate" icon={<ReceiptText className="size-3.5" aria-hidden />} label="Bill total" value={formatCurrency(bill)} />
+        <Stat tone="emerald" icon={<HandCoins className="size-3.5" aria-hidden />} label="Paying now" value={formatCurrency(paying)} />
+        <Stat
+          tone={due > 0 ? "amber" : "emerald"}
+          icon={<Wallet className="size-3.5" aria-hidden />}
+          label="Due on this bill"
+          value={formatCurrency(due)}
+          sub={due > 0 ? "Added to the supplier’s due" : bill > 0 ? "Fully paid" : undefined}
+        />
+      </div>
+
+      <div className="grid gap-3 sm:grid-cols-3">
+        <Field label="Amount paid now" error={error || undefined}>
+          {(id) => moneyInput(paidNow, onPaidNow, { id, invalid: !!error })}
+        </Field>
+        <Field label="Paid by">
+          {(id) => (
+            <FormSelect
+              id={id}
+              value={method}
+              onChange={(e) => onMethod(e.target.value as SupplierPaymentMethod)}
+              className={inputClass}
+              disabled={paying <= 0}
+            >
+              {METHODS.map((m) => (
+                <option key={m} value={m}>
+                  {PAYMENT_METHOD_META[m].label}
+                </option>
+              ))}
+            </FormSelect>
+          )}
+        </Field>
+        <Field label={refLabel} hint="Optional">
+          {(id) => (
+            <input
+              id={id}
+              value={reference}
+              disabled={paying <= 0}
+              onChange={(e) => onReference(e.target.value)}
+              className={cn(inputClass, "font-mono")}
+            />
+          )}
+        </Field>
+      </div>
+
+      <p className="rounded-lg bg-amber-50/70 px-3 py-2 text-sm text-amber-900">
+        Total due to {supplierName}:{" "}
+        <span className="tabular-nums text-amber-800">{formatCurrency(dueBefore)}</span> now →{" "}
+        <span className="font-semibold tabular-nums">{formatCurrency(dueAfter)}</span> after this
+      </p>
+    </section>
   );
 }

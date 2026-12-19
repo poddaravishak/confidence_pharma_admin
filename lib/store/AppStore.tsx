@@ -52,9 +52,62 @@ import { mockCustomers } from "@/lib/db/mock-data";
 import { hasPermission } from "@/lib/rbac";
 import { buildOrderLine, netPackPrice, orderTotals, ORDER_STATUS_META, isClosedStatus } from "@/lib/orders";
 import { useInventory } from "@/components/inventory/InventoryProvider";
+import { useAppSelector } from "@/lib/redux/hooks";
+import { useLoginMutation, useLogoutMutation } from "@/lib/api/authApi";
+import { apiErrorMessage } from "@/lib/api/types";
+import {
+  useAuditLogsQuery,
+  useCreateRoleMutation,
+  useCreateUserMutation,
+  useDeleteRoleMutation,
+  useDeleteUserMutation,
+  useMarkAllNotificationsReadMutation,
+  useMarkNotificationReadMutation,
+  useNotificationsQuery,
+  useRolesQuery,
+  useSettingsQuery,
+  useUpdateRoleMutation,
+  useUpdateSettingSectionMutation,
+  useUpdateUserMutation,
+  useUsersQuery,
+} from "@/lib/api/adminApi";
+import {
+  useCreateCustomerMutation,
+  useCustomerPaymentsQuery,
+  useCustomersQuery,
+  useUpdateCustomerMutation,
+} from "@/lib/api/customersApi";
+import {
+  useAdvanceOrderMutation,
+  useCancelOrderMutation,
+  useCreateDeliveryRunMutation,
+  useCreateOrderMutation,
+  useDeliverOrderMutation,
+  useDeliveryRunsQuery,
+  useOrdersQuery,
+  useRecordOrderPaymentMutation,
+  useRidersQuery,
+  useSettleRiderMutation,
+  useSettlementsQuery,
+  useStartRunMutation,
+  useVerifyRunLoadMutation,
+} from "@/lib/api/ordersApi";
+import {
+  useApproveRmaMutation,
+  useCreateRmaMutation,
+  useCreditNotesQuery,
+  useInspectReturnMutation,
+  usePickupRmaMutation,
+  useReceiveReturnMutation,
+  useRejectRmaMutation,
+  useReturnsQuery,
+  useUpdateCreditNoteStatusMutation,
+} from "@/lib/api/returnsApi";
+import { useCollectReceivableMutation } from "@/lib/api/financeApi";
 import { formatCurrency } from "@/lib/utils";
 
-const SESSION_KEY = "cp-demo-session";
+const isUuid = (id: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id);
+
 
 /* ------------------------------------------------------------------ */
 /* Inputs                                                              */
@@ -105,12 +158,70 @@ export interface RmaInput {
   photoCount?: number;
 }
 
+/** One money receipt from a customer, split across their previous balance and open invoices (oldest first). */
+export interface CustomerPayment {
+  id: string;
+  receiptNo: string;
+  customerId: string;
+  at: string;
+  amount: number;
+  method: PaymentChannel;
+  reference?: string;
+  note?: string;
+  by: string;
+  /** orderId is empty for the customer's previous (opening) balance. */
+  allocations: { orderId?: string; label: string; amount: number }[];
+}
+
+export interface CollectDueInput {
+  amount: number;
+  method: PaymentChannel;
+  reference?: string;
+  note?: string;
+}
+
+/** Demo history: earlier settlements against each customer's previous balance. */
+function seedCustomerPayments(): CustomerPayment[] {
+  return mockCustomers
+    .filter((c) => c.currentDue > 0)
+    .flatMap((c, i) => {
+      const first = Math.round((c.currentDue * 0.5) / 100) * 100;
+      const second = Math.round((c.currentDue * 0.25) / 100) * 100;
+      const day = (d: number) => `2026-10-${String(d).padStart(2, "0")}T11:30:00+06:00`;
+      return [
+        {
+          id: `cpay-seed-${c.id}-1`,
+          receiptNo: `RCP-2610${String(12 + i).padStart(2, "0")}-${String(101 + i * 2)}`,
+          customerId: c.id,
+          at: day(12 + i),
+          amount: first,
+          method: (i % 2 ? "BKASH" : "CASH") as PaymentChannel,
+          reference: i % 2 ? `9KX${27 + i}Q1M` : undefined,
+          by: "Accounts desk",
+          allocations: [{ label: "Previous balance", amount: first }],
+        },
+        {
+          id: `cpay-seed-${c.id}-2`,
+          receiptNo: `RCP-2610${String(24 + i).padStart(2, "0")}-${String(102 + i * 2)}`,
+          customerId: c.id,
+          at: day(24 + Math.min(i, 6)),
+          amount: second,
+          method: (i % 3 === 0 ? "BANK" : "NAGAD") as PaymentChannel,
+          reference: `TX${4810 + i * 7}`,
+          by: "Accounts desk",
+          allocations: [{ label: "Previous balance", amount: second }],
+        },
+      ];
+    });
+}
+
 interface AppStoreValue {
   /* auth & RBAC */
   hydrated: boolean;
   currentUser: StaffUser | null;
   currentRole: Role | null;
-  login: (userId: string) => Role | null;
+  /** Signs in against the API. Resolves with the role, rejects with a readable message. */
+  login: (email: string, password: string) => Promise<Role>;
   logout: () => void;
   can: (module: PermissionModule, action?: PermissionAction) => boolean;
 
@@ -135,6 +246,12 @@ interface AppStoreValue {
 
   /* operations */
   customers: Customer[];
+  /** Create or update a customer (matched by id). */
+  saveCustomer: (customer: Customer) => void;
+  /** Receipts collected from customers (desk collections and older settlements). */
+  customerPayments: CustomerPayment[];
+  /** Take one payment from a customer: clears the previous balance first, then the oldest invoices. */
+  collectCustomerDue: (customerId: string, input: CollectDueInput) => CustomerPayment | null;
   orders: Order[];
   orderById: Record<string, Order>;
   riders: DeliveryPersonnel[];
@@ -198,14 +315,63 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
   const { notify } = inventory;
 
   /* ---------- state ---------- */
-  const [hydrated, setHydrated] = useState(false);
-  const [currentUserId, setCurrentUserId] = useState<string | null>(null);
+  // Session lives in Redux (lib/redux/authSlice) and is backed by the API's JWT login.
+  const auth = useAppSelector((s) => s.auth);
+  const hasToken = Boolean(auth.accessToken);
+  const [loginMutation] = useLoginMutation();
+  const [logoutMutation] = useLogoutMutation();
+  const hydrated = auth.hydrated;
+
+  const usersQ = useUsersQuery(undefined, { skip: !hasToken });
+  const rolesQ = useRolesQuery(undefined, { skip: !hasToken });
+  const settingsQ = useSettingsQuery(undefined, { skip: !hasToken });
+  const notifQ = useNotificationsQuery(undefined, { skip: !hasToken });
+  const auditQ = useAuditLogsQuery({ page: 1, limit: 100 }, { skip: !hasToken });
+  const custQ = useCustomersQuery(undefined, { skip: !hasToken });
+  const custPayQ = useCustomerPaymentsQuery({ page: 1, limit: 100 }, { skip: !hasToken });
+  const ordersQ = useOrdersQuery(undefined, { skip: !hasToken });
+  const ridersQ = useRidersQuery(undefined, { skip: !hasToken });
+  const runsQ = useDeliveryRunsQuery(undefined, { skip: !hasToken });
+  const returnsQ = useReturnsQuery(undefined, { skip: !hasToken });
+  const cnQ = useCreditNotesQuery(undefined, { skip: !hasToken });
+  const setQ = useSettlementsQuery(undefined, { skip: !hasToken });
+
+  const [createUserMut] = useCreateUserMutation();
+  const [updateUserMut] = useUpdateUserMutation();
+  const [deleteUserMut] = useDeleteUserMutation();
+  const [createRoleMut] = useCreateRoleMutation();
+  const [updateRoleMut] = useUpdateRoleMutation();
+  const [deleteRoleMut] = useDeleteRoleMutation();
+  const [updateSettingMut] = useUpdateSettingSectionMutation();
+  const [markNotifMut] = useMarkNotificationReadMutation();
+  const [markAllNotifMut] = useMarkAllNotificationsReadMutation();
+  const [createCustMut] = useCreateCustomerMutation();
+  const [updateCustMut] = useUpdateCustomerMutation();
+  const [collectDueMut] = useCollectReceivableMutation();
+  const [createOrderMut] = useCreateOrderMutation();
+  const [advanceOrderMut] = useAdvanceOrderMutation();
+  const [cancelOrderMut] = useCancelOrderMutation();
+  const [recordOrderPayMut] = useRecordOrderPaymentMutation();
+  const [deliverOrderMut] = useDeliverOrderMutation();
+  const [createRunMut] = useCreateDeliveryRunMutation();
+  const [verifyLoadMut] = useVerifyRunLoadMutation();
+  const [startRunMut] = useStartRunMutation();
+  const [settleRiderMut] = useSettleRiderMutation();
+  const [receiveReturnMut] = useReceiveReturnMutation();
+  const [inspectReturnMut] = useInspectReturnMutation();
+  const [createRmaMut] = useCreateRmaMutation();
+  const [approveRmaMut] = useApproveRmaMutation();
+  const [rejectRmaMut] = useRejectRmaMutation();
+  const [pickupRmaMut] = usePickupRmaMutation();
+  const [updateCnStatusMut] = useUpdateCreditNoteStatusMutation();
+
   const [users, setUsers] = useState<StaffUser[]>(demoUsers);
   const [roles, setRoles] = useState<Role[]>(demoRoles);
   const [settings, setSettings] = useState<AppSettings>(defaultSettings);
   const [notifications, setNotifications] = useState<AppNotification[]>(demoNotifications);
   const [auditLogs, setAuditLogs] = useState<AuditLogItem[]>(demoAuditLogs);
-  const [customers] = useState<Customer[]>(mockCustomers);
+  const [customers, setCustomers] = useState<Customer[]>(mockCustomers);
+  const [customerPayments, setCustomerPayments] = useState<CustomerPayment[]>(seedCustomerPayments);
   const [orders, setOrders] = useState<Order[]>(demoOrders);
   const [riders, setRiders] = useState<DeliveryPersonnel[]>(demoRiders);
   const [runs, setRuns] = useState<DeliveryRun[]>(demoRuns);
@@ -213,27 +379,51 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
   const [creditNotes, setCreditNotes] = useState<CreditNote[]>(demoCreditNotes);
   const [settlements, setSettlements] = useState<RiderSettlement[]>(demoSettlements);
 
+  useEffect(() => { if (usersQ.data?.items?.length) setUsers(usersQ.data.items); }, [usersQ.data]);
+  useEffect(() => { if (rolesQ.data?.length) setRoles(rolesQ.data); }, [rolesQ.data]);
+  useEffect(() => {
+    if (settingsQ.data && Object.keys(settingsQ.data).length) {
+      setSettings((prev) => ({ ...prev, ...settingsQ.data } as AppSettings));
+    }
+  }, [settingsQ.data]);
+  useEffect(() => { if (notifQ.data?.items?.length) setNotifications(notifQ.data.items); }, [notifQ.data]);
+  useEffect(() => { if (auditQ.data?.items?.length) setAuditLogs(auditQ.data.items); }, [auditQ.data]);
+  useEffect(() => { if (custQ.data?.items?.length) setCustomers(custQ.data.items); }, [custQ.data]);
+  useEffect(() => {
+    if (custPayQ.data?.items?.length) {
+      setCustomerPayments(
+        custPayQ.data.items.map((p) => ({
+          id: p.id,
+          receiptNo: p.receiptNo,
+          customerId: p.customerId,
+          at: p.at,
+          amount: p.amount,
+          method: p.method,
+          reference: p.reference,
+          note: p.note,
+          by: p.by,
+          allocations: p.allocations ?? [{ orderId: p.orderId ?? undefined, label: p.orderId ? "Order payment" : "Previous balance", amount: p.amount }],
+        }))
+      );
+    }
+  }, [custPayQ.data]);
+  useEffect(() => { if (ordersQ.data?.items?.length) setOrders(ordersQ.data.items); }, [ordersQ.data]);
+  useEffect(() => { if (ridersQ.data?.items?.length) setRiders(ridersQ.data.items); }, [ridersQ.data]);
+  useEffect(() => { if (runsQ.data?.items?.length) setRuns(runsQ.data.items); }, [runsQ.data]);
+  useEffect(() => { if (returnsQ.data?.items?.length) setReturns(returnsQ.data.items); }, [returnsQ.data]);
+  useEffect(() => { if (cnQ.data?.items?.length) setCreditNotes(cnQ.data.items); }, [cnQ.data]);
+  useEffect(() => { if (setQ.data?.items?.length) setSettlements(setQ.data.items); }, [setQ.data]);
+
   const seq = useRef(200);
   const nextNo = () => String(++seq.current).padStart(3, "0");
 
-  useEffect(() => {
-    try {
-      const saved = window.localStorage.getItem(SESSION_KEY);
-      // Reading browser storage has to wait until after hydration.
-      // eslint-disable-next-line react-hooks/set-state-in-effect
-      if (saved && demoUsers.some((u) => u.id === saved)) setCurrentUserId(saved);
-    } catch {
-      /* storage unavailable: stay signed out */
-    }
-    setHydrated(true);
-  }, []);
 
   /* ---------- derived ---------- */
   const roleById = useMemo(() => byId(roles), [roles]);
   const orderById = useMemo(() => byId(orders), [orders]);
   const riderById = useMemo(() => byId(riders), [riders]);
-  const currentUser = useMemo(() => users.find((u) => u.id === currentUserId) ?? null, [users, currentUserId]);
-  const currentRole = currentUser ? roleById[currentUser.roleId] ?? null : null;
+  const currentUser = auth.user;
+  const currentRole = auth.role;
   const actor = currentUser ? `${currentUser.name} (${currentRole?.name ?? "Staff"})` : "System";
 
   // Stock movements and adjustments are attributed to whoever is signed in.
@@ -246,26 +436,17 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
   );
 
   /* ---------- auth ---------- */
-  const login = (userId: string) => {
-    const user = users.find((u) => u.id === userId);
-    if (!user || user.status !== "ACTIVE") return null;
-    setCurrentUserId(userId);
-    setUsers((prev) => prev.map((u) => (u.id === userId ? { ...u, lastLoginAt: nowIso() } : u)));
+  const login = async (email: string, password: string) => {
     try {
-      window.localStorage.setItem(SESSION_KEY, userId);
-    } catch {
-      /* ignore */
+      const session = await loginMutation({ email: email.trim().toLowerCase(), password }).unwrap();
+      return session.role;
+    } catch (err) {
+      throw new Error(apiErrorMessage(err, "Email or password is wrong."));
     }
-    return roleById[user.roleId] ?? null;
   };
 
   const logout = () => {
-    setCurrentUserId(null);
-    try {
-      window.localStorage.removeItem(SESSION_KEY);
-    } catch {
-      /* ignore */
-    }
+    void logoutMutation({ refreshToken: auth.refreshToken });
   };
 
   /* ---------- audit & notifications ---------- */
@@ -278,21 +459,32 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
   const pushNotification = (n: Omit<AppNotification, "id" | "at" | "read">) =>
     setNotifications((prev) => [{ ...n, id: `n-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, at: nowIso(), read: false }, ...prev]);
 
-  const markNotificationRead = (id: string) => setNotifications((prev) => prev.map((n) => (n.id === id ? { ...n, read: true } : n)));
-  const markAllNotificationsRead = () => setNotifications((prev) => prev.map((n) => ({ ...n, read: true })));
+  const markNotificationRead = (id: string) => {
+    setNotifications((prev) => prev.map((n) => (n.id === id ? { ...n, read: true } : n)));
+    if (hasToken && isUuid(id)) void markNotifMut(id).unwrap().catch(() => undefined);
+  };
+  const markAllNotificationsRead = () => {
+    setNotifications((prev) => prev.map((n) => ({ ...n, read: true })));
+    if (hasToken) void markAllNotifMut().unwrap().catch(() => undefined);
+  };
 
   /* ---------- users, roles, settings ---------- */
   const saveUser = (user: StaffUser) => {
     const exists = users.some((u) => u.id === user.id);
     setUsers((prev) => (exists ? prev.map((u) => (u.id === user.id ? user : u)) : [user, ...prev]));
     logAudit(exists ? "USER_UPDATED" : "USER_CREATED", "USERS", `${user.name} (${roleById[user.roleId]?.name ?? user.roleId}) ${exists ? "updated" : "invited"}. Status: ${user.status}.`);
+    if (hasToken) {
+      const req = exists && isUuid(user.id) ? updateUserMut({ id: user.id, body: user }) : createUserMut(user);
+      void req.unwrap().catch(() => notify(`Failed to sync user "${user.name}" to server.`, "warning"));
+    }
   };
 
   const deleteUser = (id: string) => {
     const user = users.find((u) => u.id === id);
-    if (!user || user.status !== "INVITED" || id === currentUserId) return false;
+    if (!user || user.status !== "INVITED" || id === currentUser?.id) return false;
     setUsers((prev) => prev.filter((u) => u.id !== id));
     logAudit("USER_INVITE_REVOKED", "USERS", `Invitation for ${user.name} (${user.email}) revoked.`);
+    if (hasToken && isUuid(id)) void deleteUserMut(id).unwrap().catch(() => notify("Failed to revoke invite on server.", "warning"));
     return true;
   };
 
@@ -300,6 +492,10 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
     const exists = roles.some((r) => r.id === role.id);
     setRoles((prev) => (exists ? prev.map((r) => (r.id === role.id ? role : r)) : [...prev, role]));
     logAudit(exists ? "ROLE_UPDATED" : "ROLE_CREATED", "USERS", `Role "${role.name}" ${exists ? "updated" : "created"}.`);
+    if (hasToken) {
+      const req = exists && isUuid(role.id) ? updateRoleMut({ id: role.id, body: role }) : createRoleMut(role);
+      void req.unwrap().catch(() => notify(`Failed to sync role "${role.name}" to server.`, "warning"));
+    }
   };
 
   const deleteRole = (id: string) => {
@@ -307,12 +503,16 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
     if (!role || role.isSystem || users.some((u) => u.roleId === id)) return false;
     setRoles((prev) => prev.filter((r) => r.id !== id));
     logAudit("ROLE_DELETED", "USERS", `Role "${role.name}" deleted.`);
+    if (hasToken && isUuid(id)) void deleteRoleMut(id).unwrap().catch(() => notify("Failed to delete role on server.", "warning"));
     return true;
   };
 
   const updateSettings: AppStoreValue["updateSettings"] = (section, value) => {
     setSettings((prev) => ({ ...prev, [section]: value }));
     logAudit("SETTINGS_UPDATED", "SETTINGS", `${String(section)} settings changed.`);
+    if (hasToken) {
+      void updateSettingMut({ section, value }).unwrap().catch(() => notify(`Failed to save ${String(section)} settings on server.`, "warning"));
+    }
   };
 
   /* ---------- order helpers ---------- */
@@ -359,6 +559,24 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
     setOrders((prev) => [order, ...prev]);
     logAudit("ORDER_CREATED", "ORDERS", `${order.orderNumber} for ${customer.businessName}: ${formatCurrency(order.grandTotal)}.`);
     pushNotification({ title: "New order placed", body: `${customer.businessName} · ${order.orderNumber} (${formatCurrency(order.grandTotal)})`, module: "orders", href: `/orders/${order.id}`, tone: "info" });
+    if (hasToken && isUuid(input.customerId) && input.lines.every((l) => isUuid(l.productId))) {
+      void createOrderMut({
+        customerId: input.customerId,
+        lines: input.lines.map((l) => ({
+          productId: l.productId,
+          packs: l.packs,
+          packSizeId: l.levelId && isUuid(l.levelId) ? l.levelId : null,
+          discountPct: l.discountPct,
+        })),
+        deliveryType: input.deliveryType,
+        deliveryCharge: input.deliveryCharge,
+        paymentMethod: input.paymentMethod,
+        notes: input.notes,
+        confirm: input.confirm,
+      })
+        .unwrap()
+        .catch(() => notify("Order saved locally; server sync failed.", "warning"));
+    }
     return order;
   };
 
@@ -371,6 +589,9 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
     }));
     const o = orderById[orderId];
     if (o) logAudit("ORDER_STATUS", "ORDERS", `${o.orderNumber}: ${ORDER_STATUS_META[o.orderStatus].label} → ${ORDER_STATUS_META[status].label}.`);
+    if (hasToken && isUuid(orderId)) {
+      void advanceOrderMut({ id: orderId, status, note }).unwrap().catch(() => notify("Failed to update order status on server.", "warning"));
+    }
   };
 
   const cancelOrder = (orderId: string, reason: string) => {
@@ -379,6 +600,9 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
     patchOrder(orderId, (x) => ({ ...x, orderStatus: "CANCELLED", cancelReason: reason, timeline: [...(x.timeline ?? []), event("CANCELLED", "Order cancelled", reason)] }));
     logAudit("ORDER_CANCELLED", "ORDERS", `${o.orderNumber} cancelled. Reason: ${reason}`);
     notify(`${o.orderNumber} cancelled.`, "warning");
+    if (hasToken && isUuid(orderId)) {
+      void cancelOrderMut({ id: orderId, reason }).unwrap().catch(() => notify("Failed to cancel order on server.", "warning"));
+    }
   };
 
   const recordPayment: AppStoreValue["recordPayment"] = (orderId, { amount, method, reference }) => {
@@ -395,6 +619,122 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
     }));
     logAudit("PAYMENT_RECEIVED", "ACCOUNTS", `${o.orderNumber}: ${formatCurrency(amount)} via ${method}${reference ? ` (${reference})` : ""}. Due now ${formatCurrency(due)}.`);
     notify(`${formatCurrency(amount)} recorded against ${o.orderNumber}.`);
+    if (hasToken && isUuid(orderId)) {
+      void recordOrderPayMut({ id: orderId, amount, method, reference }).unwrap().catch(() => notify("Failed to record payment on server.", "warning"));
+    }
+  };
+
+  /* ---------- customers & collections ---------- */
+  const saveCustomer = (customer: Customer) => {
+    const exists = customers.some((c) => c.id === customer.id);
+    setCustomers((prev) => (exists ? prev.map((c) => (c.id === customer.id ? customer : c)) : [customer, ...prev]));
+    logAudit(exists ? "CUSTOMER_UPDATED" : "CUSTOMER_CREATED", "CUSTOMERS", `${customer.businessName} (${customer.phone}) ${exists ? "updated" : "added"}.`);
+    notify(exists ? `${customer.businessName} updated.` : `${customer.businessName} added.`);
+    if (hasToken) {
+      const req =
+        exists && isUuid(customer.id)
+          ? updateCustMut({
+              id: customer.id,
+              body: {
+                businessName: customer.businessName,
+                ownerName: customer.ownerName,
+                whatsappNumber: customer.whatsappNumber,
+                email: customer.email || null,
+                creditLimit: customer.creditLimit,
+              },
+            })
+          : createCustMut({
+              customerTypeCode: customer.customerType,
+              businessName: customer.businessName,
+              ownerName: customer.ownerName,
+              phone: customer.phone,
+              whatsappNumber: customer.whatsappNumber,
+              email: customer.email || null,
+              creditLimit: customer.creditLimit,
+              address: {
+                title: "Main Store",
+                fullAddress: customer.address.fullAddress,
+                division: customer.address.division,
+                district: customer.address.district,
+                upazilaArea: customer.address.upazilaArea,
+                landmark: customer.address.landmark,
+              },
+            });
+      void req.unwrap().catch(() => notify(`Failed to sync customer "${customer.businessName}" to server.`, "warning"));
+    }
+  };
+
+  const collectCustomerDue: AppStoreValue["collectCustomerDue"] = (customerId, { amount, method, reference, note }) => {
+    const c = customers.find((x) => x.id === customerId);
+    if (!c || amount <= 0) return null;
+    let left = round2(amount);
+    const allocations: CustomerPayment["allocations"] = [];
+    const fromOpening = round2(Math.min(left, c.currentDue));
+    if (fromOpening > 0) {
+      allocations.push({ label: "Previous balance", amount: fromOpening });
+      left = round2(left - fromOpening);
+    }
+    const open = orders
+      .filter((o) => o.customerId === customerId && o.dueAmount > 0 && (o.orderStatus === "DELIVERED" || o.orderStatus === "PARTIALLY_DELIVERED"))
+      .sort((a, b) => (a.deliveredAt ?? a.createdAt).localeCompare(b.deliveredAt ?? b.createdAt));
+    const perOrder: Record<string, number> = {};
+    for (const o of open) {
+      if (left <= 0) break;
+      const p = round2(Math.min(left, o.dueAmount));
+      perOrder[o.id] = p;
+      allocations.push({ orderId: o.id, label: o.orderNumber, amount: p });
+      left = round2(left - p);
+    }
+    const applied = round2(amount - left);
+    if (applied <= 0) return null;
+
+    const receiptNo = `RCP-${stamp()}-${nextNo()}`;
+    const how = [method, reference].filter(Boolean).join(" · ");
+    if (fromOpening > 0) setCustomers((prev) => prev.map((x) => (x.id === customerId ? { ...x, currentDue: round2(x.currentDue - fromOpening) } : x)));
+    if (Object.keys(perOrder).length) {
+      setOrders((prev) =>
+        prev.map((o) => {
+          const p = perOrder[o.id];
+          if (!p) return o;
+          const paid = round2(o.paidAmount + p);
+          const due = round2(Math.max(0, o.grandTotal - paid));
+          return {
+            ...o,
+            paidAmount: paid,
+            dueAmount: due,
+            paymentStatus: due === 0 ? "PAID_COD" : "PARTIALLY_PAID",
+            timeline: [...(o.timeline ?? []), event("PAYMENT", `${formatCurrency(p)} received`, `Receipt ${receiptNo} · ${how}`)],
+          };
+        })
+      );
+    }
+    const entry: CustomerPayment = {
+      id: `cpay-${Date.now()}`,
+      receiptNo,
+      customerId,
+      at: nowIso(),
+      amount: applied,
+      method,
+      reference,
+      note,
+      by: actor,
+      allocations,
+    };
+    setCustomerPayments((prev) => [entry, ...prev]);
+    logAudit("PAYMENT_RECEIVED", "ACCOUNTS", `${receiptNo}: ${formatCurrency(applied)} from ${c.businessName} via ${method}${reference ? ` (${reference})` : ""}.`);
+    notify(`${formatCurrency(applied)} received from ${c.businessName}.`);
+    if (hasToken && isUuid(customerId) && method !== "CREDIT") {
+      void collectDueMut({
+        customerId,
+        amount: applied,
+        paymentMethod: method,
+        receiptVoucherNo: reference,
+        note,
+      })
+        .unwrap()
+        .catch(() => notify("Collection saved locally; server sync failed.", "warning"));
+    }
+    return entry;
   };
 
   /* ---------- delivery runs ---------- */
@@ -447,12 +787,16 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
     );
     logAudit("RUN_DISPATCHED", "DELIVERY", `${run.runNumber} created for ${rider.name}: ${picked.map((o) => o.orderNumber).join(", ")}. Stock issued FEFO.`);
     notify(`${run.runNumber} created for ${rider.name}. ${picked.length} stop(s), stock issued from warehouse.`);
+    if (hasToken && isUuid(riderId) && picked.every((o) => isUuid(o.id))) {
+      void createRunMut({ riderId, orderIds: picked.map((o) => o.id) }).unwrap().catch(() => notify("Run created locally; server sync failed.", "warning"));
+    }
     return run;
   };
 
   const verifyRunLoad = (runId: string) => {
     setRuns((prev) => prev.map((r) => (r.id === runId ? { ...r, loadVerified: true } : r)));
     notify("Load sheet verified.");
+    if (hasToken && isUuid(runId)) void verifyLoadMut(runId).unwrap().catch(() => undefined);
   };
 
   const startRun = (runId: string) => {
@@ -467,6 +811,7 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
       )
     );
     notify(`${run.runNumber} started. Customers notified.`);
+    if (hasToken && isUuid(runId)) void startRunMut(runId).unwrap().catch(() => notify("Failed to start run on server.", "warning"));
   };
 
   const recordDelivery = (orderId: string, outcome: DeliveryOutcome): ReturnRecord | null => {
@@ -595,6 +940,23 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
         tone: status === "FAILED_DELIVERY" ? "danger" : "warning",
       });
     }
+    if (hasToken && isUuid(orderId)) {
+      void deliverOrderMut({
+        id: orderId,
+        body: {
+          kind: outcome.kind,
+          lines: outcome.lines,
+          failureReason: outcome.failureReason,
+          failureCode: outcome.failureCode,
+          payment: outcome.payment,
+          proof: outcome.proof,
+          note: outcome.note,
+          photoCount: outcome.photoCount,
+        },
+      })
+        .unwrap()
+        .catch(() => notify("Delivery recorded locally; server sync failed.", "warning"));
+    }
     return ret;
   };
 
@@ -659,6 +1021,14 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
         : `${rider.name} settled with a shortage. Flagged for review.`,
       balanced ? "success" : "warning"
     );
+    if (hasToken && isUuid(riderId)) {
+      void settleRiderMut({
+        riderId,
+        body: { cashReceived: input.cashReceived, goodsReceived: input.goodsReceived, note: input.note },
+      })
+        .unwrap()
+        .catch(() => notify("Settlement saved locally; server sync failed.", "warning"));
+    }
     return settlement;
   };
 
@@ -673,6 +1043,7 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
     patchReturn(returnId, (x) => ({ ...x, lines, status: "RECEIVED", receivedAt: nowIso(), receivedBy: actor, shortageQuantity: shortage }));
     logAudit("RETURN_RECEIVED", "RETURNS", `${r.returnNumber}: ${lines.reduce((s, l) => s + (l.receivedQuantity ?? 0), 0)} pack(s) received${shortage ? `, ${shortage} short` : ""}.`);
     notify(`${r.returnNumber} received into the returns bay.`);
+    if (hasToken && isUuid(returnId)) void receiveReturnMut({ id: returnId, received }).unwrap().catch(() => notify("Failed to receive return on server.", "warning"));
   };
 
   const inspectReturn = (returnId: string, decisions: Record<string, InspectionDecision>): CreditNote | null => {
@@ -728,6 +1099,7 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
       `${r.returnNumber}: ${restocked} pack(s) restocked, ${quarantined} quarantined.${cn ? ` Credit note ${cn.creditNoteNumber} ${formatCurrency(cn.amount)}.` : ""}`
     );
     notify(`${r.returnNumber} completed: ${restocked} restocked, ${quarantined} quarantined.${cn ? ` ${cn.creditNoteNumber} issued.` : ""}`);
+    if (hasToken && isUuid(returnId)) void inspectReturnMut({ id: returnId, decisions }).unwrap().catch(() => notify("Inspection saved locally; server sync failed.", "warning"));
     return cn;
   };
 
@@ -773,6 +1145,11 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
     setReturns((prev) => [rec, ...prev]);
     logAudit("RMA_CREATED", "RETURNS", `${rec.returnNumber} for ${o.orderNumber}: ${formatCurrency(totalValue)}${needsApproval ? " (awaiting approval)" : ""}.`);
     notify(`${rec.returnNumber} ${needsApproval ? "submitted for approval" : "created and approved"}.`);
+    if (hasToken && isUuid(input.orderId)) {
+      void createRmaMut({ orderId: input.orderId, lines: input.lines, note: input.note, photoCount: input.photoCount })
+        .unwrap()
+        .catch(() => notify("RMA saved locally; server sync failed.", "warning"));
+    }
     return rec;
   };
 
@@ -782,6 +1159,7 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
     patchReturn(returnId, (x) => ({ ...x, status: "APPROVED", approvedBy: actor }));
     logAudit("RMA_APPROVED", "RETURNS", `${r.returnNumber} approved (${formatCurrency(r.totalValue)}).`);
     notify(`${r.returnNumber} approved. Schedule a pickup.`);
+    if (hasToken && isUuid(returnId)) void approveRmaMut(returnId).unwrap().catch(() => notify("Failed to approve RMA on server.", "warning"));
   };
 
   const rejectRma = (returnId: string, reason: string) => {
@@ -790,6 +1168,7 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
     patchReturn(returnId, (x) => ({ ...x, status: "REJECTED", rejectedReason: reason }));
     logAudit("RMA_REJECTED", "RETURNS", `${r.returnNumber} rejected: ${reason}`);
     notify(`${r.returnNumber} rejected.`, "warning");
+    if (hasToken && isUuid(returnId)) void rejectRmaMut({ id: returnId, reason }).unwrap().catch(() => notify("Failed to reject RMA on server.", "warning"));
   };
 
   const markRmaPickedUp = (returnId: string, riderId: string) => {
@@ -798,12 +1177,16 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
     patchReturn(returnId, (x) => ({ ...x, status: "IN_TRANSIT", riderId }));
     logAudit("RMA_PICKUP", "RETURNS", `${r.returnNumber} picked up by ${riderById[riderId]?.name ?? riderId}.`);
     notify(`${r.returnNumber} picked up. It will be received at the rider's settlement.`);
+    if (hasToken && isUuid(returnId) && isUuid(riderId)) {
+      void pickupRmaMut({ id: returnId, riderId }).unwrap().catch(() => notify("Failed to assign pickup on server.", "warning"));
+    }
   };
 
   const setCreditNoteStatus = (id: string, status: CreditNote["status"]) => {
     setCreditNotes((prev) => prev.map((c) => (c.id === id ? { ...c, status } : c)));
     const cn = creditNotes.find((c) => c.id === id);
     if (cn) logAudit("CREDIT_NOTE_UPDATED", "ACCOUNTS", `${cn.creditNoteNumber} marked ${status.toLowerCase()}.`);
+    if (hasToken && isUuid(id)) void updateCnStatusMut({ id, status }).unwrap().catch(() => notify("Failed to update credit note on server.", "warning"));
   };
 
   const value: AppStoreValue = {
@@ -828,6 +1211,9 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
     auditLogs,
     logAudit,
     customers,
+    saveCustomer,
+    customerPayments,
+    collectCustomerDue,
     orders,
     orderById,
     riders,

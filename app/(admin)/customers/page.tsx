@@ -1,10 +1,17 @@
 "use client";
 
-import React, { useState } from "react";
-import { Pagination, usePagination } from "@/components/ui/pagination";
-import { mockCustomers } from "@/lib/db/mock-data";
-import { Customer, VerificationStatus } from "@/lib/types";
-import { formatCurrency, formatDate } from "@/lib/utils";
+import React, { useMemo, useState } from "react";
+import { Pagination, usePagination, useServerPagination } from "@/components/ui/pagination";
+import { Customer } from "@/lib/types";
+import { useAppStore } from "@/lib/store/AppStore";
+import { useAppSelector } from "@/lib/redux/hooks";
+import {
+  useApproveCustomerKycMutation,
+  useCustomersQuery,
+  useRejectCustomerKycMutation,
+} from "@/lib/api/customersApi";
+import { useDebounced } from "@/lib/hooks/useDebounced";
+import { formatCurrency } from "@/lib/utils";
 import { 
   ShieldCheck, 
   AlertTriangle, 
@@ -20,8 +27,20 @@ import {
 } from "lucide-react";
 
 export default function CustomersPage() {
-  const [customers, setCustomers] = useState<Customer[]>(mockCustomers);
+  const { customers: storeCustomers, saveCustomer } = useAppStore();
+  const hasToken = useAppSelector((s) => Boolean(s.auth.accessToken));
   const [statusFilter, setStatusFilter] = useState<string>("ALL");
+  const [search, setSearch] = useState<string>("");
+  const debouncedQ = useDebounced(search, 250);
+
+  const serverPager = useServerPagination({ itemLabel: "customers", resetKey: [statusFilter, debouncedQ] });
+  const serverRes = useCustomersQuery(
+    { ...serverPager.args, q: debouncedQ || undefined, status: statusFilter === "ALL" ? undefined : statusFilter },
+    { skip: !hasToken }
+  );
+  const [approveKycMut] = useApproveCustomerKycMutation();
+  const [rejectKycMut] = useRejectCustomerKycMutation();
+
   const [selectedCustomer, setSelectedCustomer] = useState<Customer | null>(null);
   const [showExceptionModal, setShowExceptionModal] = useState<boolean>(false);
   const [showRejectModal, setShowRejectModal] = useState<boolean>(false);
@@ -29,70 +48,68 @@ export default function CustomersPage() {
   const [rejectReason, setRejectReason] = useState<string>("");
   const [notification, setNotification] = useState<string | null>(null);
 
-  const filtered = customers.filter(
-    (c) => statusFilter === "ALL" || c.verificationStatus === statusFilter
-  );
-  const pager = usePagination(filtered, { itemLabel: "customers", resetKey: [statusFilter] });
+  const isUuid = (id: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id);
 
-  const handleApprove = (id: string) => {
-    setCustomers((prev) =>
-      prev.map((c) =>
-        c.id === id
-          ? {
-              ...c,
-              verificationStatus: "APPROVED",
-              approvedBy: "Super Admin (Dr. TC Dey)",
-              approvedAt: new Date().toISOString(),
-            }
-          : c
-      )
-    );
-    setNotification(`Customer verified and approved successfully!`);
+  const localFiltered = useMemo(
+    () =>
+      storeCustomers.filter((c) => {
+        if (statusFilter !== "ALL" && c.verificationStatus !== statusFilter) return false;
+        const q = search.trim().toLowerCase();
+        if (!q) return true;
+        return [c.businessName, c.ownerName, c.phone].some((f) => f.toLowerCase().includes(q));
+      }),
+    [storeCustomers, statusFilter, search]
+  );
+  const localPager = usePagination(localFiltered, { itemLabel: "customers", resetKey: [statusFilter, search] });
+  const useServer = hasToken && Boolean(serverRes.data);
+  const visibleCustomers = useServer ? serverRes.data!.items : localPager.items;
+  const paginationProps = useServer ? serverPager.props(serverRes.data!.meta.total) : localPager.props;
+
+  const toast = (msg: string) => {
+    setNotification(msg);
     setTimeout(() => setNotification(null), 4000);
+  };
+
+  const handleApprove = async (id: string) => {
+    const cust = visibleCustomers.find((c) => c.id === id) ?? storeCustomers.find((c) => c.id === id);
+    if (cust) {
+      saveCustomer({ ...cust, verificationStatus: "APPROVED", approvedBy: "Super Admin", approvedAt: new Date().toISOString() });
+    }
+    if (hasToken && isUuid(id)) {
+      await approveKycMut({ id }).unwrap().catch(() => toast("Approved locally; server sync failed."));
+    }
+    toast("Customer verified and approved successfully!");
     setSelectedCustomer(null);
   };
 
-  const handleReject = () => {
+  const handleReject = async () => {
     if (!selectedCustomer || !rejectReason.trim()) return;
-
-    setCustomers((prev) =>
-      prev.map((c) =>
-        c.id === selectedCustomer.id
-          ? {
-              ...c,
-              verificationStatus: "REJECTED",
-              rejectionReason: rejectReason,
-            }
-          : c
-      )
-    );
-
-    setNotification(`Customer KYC rejected. Reason recorded for customer re-upload.`);
-    setTimeout(() => setNotification(null), 4000);
+    saveCustomer({ ...selectedCustomer, verificationStatus: "REJECTED", rejectionReason: rejectReason });
+    if (hasToken && isUuid(selectedCustomer.id)) {
+      await rejectKycMut({ id: selectedCustomer.id, reason: rejectReason }).unwrap().catch(() => toast("Rejected locally; server sync failed."));
+    }
+    toast("Customer KYC rejected. Reason recorded for customer re-upload.");
     setShowRejectModal(false);
     setSelectedCustomer(null);
     setRejectReason("");
   };
 
-  const handleExceptionApprove = () => {
+  const handleExceptionApprove = async () => {
     if (!selectedCustomer || !exceptionReason.trim()) return;
-
-    setCustomers((prev) =>
-      prev.map((c) =>
-        c.id === selectedCustomer.id
-          ? {
-              ...c,
-              verificationStatus: "APPROVED",
-              isExceptionApproval: true,
-              exceptionReason: exceptionReason,
-              approvedBy: "Super Admin (Dr. TC Dey)",
-              approvedAt: new Date().toISOString(),
-            }
-          : c
-      )
-    );
-    setNotification(`Customer approved under Super Admin Audit Exception.`);
-    setTimeout(() => setNotification(null), 4000);
+    saveCustomer({
+      ...selectedCustomer,
+      verificationStatus: "APPROVED",
+      isExceptionApproval: true,
+      exceptionReason,
+      approvedBy: "Super Admin",
+      approvedAt: new Date().toISOString(),
+    });
+    if (hasToken && isUuid(selectedCustomer.id)) {
+      await approveKycMut({ id: selectedCustomer.id, isExceptionApproval: true, exceptionReason })
+        .unwrap()
+        .catch(() => toast("Exception saved locally; server sync failed."));
+    }
+    toast("Customer approved under Super Admin Audit Exception.");
     setShowExceptionModal(false);
     setSelectedCustomer(null);
     setExceptionReason("");
@@ -143,6 +160,14 @@ export default function CustomersPage() {
 
       {/* Customer Table */}
       <div className="rounded-2xl border border-slate-200/80 bg-white shadow-xs overflow-hidden">
+        <div className="border-b border-slate-100 px-4 py-3">
+          <input
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search business, owner, or phone..."
+            className="w-full max-w-sm rounded-xl border border-slate-200 bg-surface px-3 py-1.5 text-xs text-apptext-primary focus:border-brand-primary focus:bg-white focus:outline-none"
+          />
+        </div>
         <table className="w-full text-left text-xs">
           <thead className="bg-surface border-b border-slate-200 text-apptext-secondary font-semibold uppercase text-[11px]">
             <tr>
@@ -155,7 +180,7 @@ export default function CustomersPage() {
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100">
-            {pager.items.map((cust) => (
+            {visibleCustomers.map((cust) => (
               <tr key={cust.id} className="hover:bg-surface/80 transition">
                 <td className="py-3.5 px-4">
                   <p className="font-bold text-apptext-primary">{cust.businessName}</p>
@@ -211,7 +236,7 @@ export default function CustomersPage() {
             ))}
           </tbody>
         </table>
-        <Pagination {...pager.props} />
+        <Pagination {...paginationProps} />
       </div>
 
       {/* KYC Inspector Modal */}

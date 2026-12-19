@@ -13,6 +13,7 @@ import { FormSelect } from "@/components/ui/select";
 /*   <Pagination {...pager.props} />  // footer under the table         */
 /*                                                                     */
 /* Filtering and sorting stay with the page; this only slices.         */
+/* For API-backed lists use useServerPagination (below) instead.       */
 /* ------------------------------------------------------------------ */
 
 export const PAGE_SIZE_OPTIONS = [10, 20, 50, 100] as const;
@@ -69,6 +70,50 @@ export function usePagination<T>(
         setPage(1);
       },
     } satisfies PaginationProps,
+  };
+}
+
+/**
+ * Server-driven variant: the API does the slicing.
+ *
+ *   const pager = useServerPagination({ resetKey: [query, filter] });
+ *   const { data } = useProductsQuery({ ...pager.args, q: query });
+ *   <Pagination {...pager.props(data?.meta.total)} />
+ *
+ * `args` ({ page, limit }) goes straight into any list query.
+ */
+export function useServerPagination(opts: { pageSize?: number; resetKey?: unknown; itemLabel?: string } = {}) {
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(opts.pageSize ?? DEFAULT_PAGE_SIZE);
+  const resetSig = JSON.stringify(opts.resetKey ?? null);
+
+  const [seenSig, setSeenSig] = useState(resetSig);
+  if (seenSig !== resetSig) {
+    setSeenSig(resetSig);
+    setPage(1);
+  }
+
+  return {
+    page,
+    pageSize,
+    setPage,
+    args: { page, limit: pageSize },
+    props: (total: number | undefined) => {
+      const t = total ?? 0;
+      const pageCount = Math.max(1, Math.ceil(t / pageSize));
+      return {
+        // Never point past the last page (e.g. after rows were removed on the server).
+        page: Math.min(page, pageCount),
+        pageSize,
+        total: t,
+        itemLabel: opts.itemLabel,
+        onPageChange: setPage,
+        onPageSizeChange: (s: number) => {
+          setPageSize(s);
+          setPage(1);
+        },
+      } satisfies PaginationProps;
+    },
   };
 }
 

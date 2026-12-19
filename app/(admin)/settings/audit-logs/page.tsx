@@ -6,9 +6,12 @@ import { Download, ScrollText, ShieldCheck } from "lucide-react";
 import { AuditLogItem } from "@/lib/types";
 import { formatDateTime } from "@/lib/inventory";
 import { useAppStore } from "@/lib/store/AppStore";
+import { useAppSelector } from "@/lib/redux/hooks";
+import { useAuditLogsQuery } from "@/lib/api/adminApi";
+import { useDebounced } from "@/lib/hooks/useDebounced";
 import { cn } from "@/lib/utils";
 import { Badge, Card, EmptyState, SearchInput, btn, inputClass } from "@/components/ui";
-import { Pagination, usePagination } from "@/components/ui/pagination";
+import { Pagination, usePagination, useServerPagination } from "@/components/ui/pagination";
 import { SettingsHeader } from "@/components/settings/shared";
 
 
@@ -42,12 +45,23 @@ function downloadCsv(rows: AuditLogItem[]) {
 
 export default function AuditLogsPage() {
   const { auditLogs, can, notify, logAudit } = useAppStore();
+  const hasToken = useAppSelector((s) => Boolean(s.auth.accessToken));
   const [query, setQuery] = useState("");
   const [module, setModule] = useState("ALL");
+  const debouncedQ = useDebounced(query, 250);
 
-  const modules = useMemo(() => Array.from(new Set(auditLogs.map((l) => l.module))).sort(), [auditLogs]);
+  const serverPager = useServerPagination({ itemLabel: "entries", resetKey: [module, debouncedQ] });
+  const serverRes = useAuditLogsQuery(
+    { ...serverPager.args, q: debouncedQ || undefined, module: module === "ALL" ? undefined : module },
+    { skip: !hasToken }
+  );
 
-  const rows = useMemo(() => {
+  const modules = useMemo(
+    () => Array.from(new Set([...auditLogs.map((l) => l.module), ...(serverRes.data?.items ?? []).map((l) => l.module)])).sort(),
+    [auditLogs, serverRes.data]
+  );
+
+  const localRows = useMemo(() => {
     const q = query.trim().toLowerCase();
     return auditLogs
       .filter((l) => {
@@ -58,8 +72,11 @@ export default function AuditLogsPage() {
       .sort((a, b) => b.timestamp.localeCompare(a.timestamp));
   }, [auditLogs, module, query]);
 
-  const pager = usePagination(rows, { itemLabel: "entries", resetKey: [module, query] });
-  const visible = pager.items;
+  const localPager = usePagination(localRows, { itemLabel: "entries", resetKey: [module, query] });
+  const useServer = hasToken && Boolean(serverRes.data);
+  const visible = useServer ? serverRes.data!.items : localPager.items;
+  const rows = useServer ? serverRes.data!.items : localRows;
+  const paginationProps = useServer ? serverPager.props(serverRes.data!.meta.total) : localPager.props;
 
   const exportCsv = () => {
     downloadCsv(rows);
@@ -162,7 +179,7 @@ export default function AuditLogsPage() {
               ))}
             </ul>
 
-            <Pagination {...pager.props} />
+            <Pagination {...paginationProps} />
           </>
         )}
       </Card>
