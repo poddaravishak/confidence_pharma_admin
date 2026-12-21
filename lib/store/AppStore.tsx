@@ -72,6 +72,7 @@ import {
   useUsersQuery,
 } from "@/lib/api/adminApi";
 import {
+  useApproveCustomerKycMutation,
   useCreateCustomerMutation,
   useCustomerPaymentsQuery,
   useCustomersQuery,
@@ -246,8 +247,9 @@ interface AppStoreValue {
 
   /* operations */
   customers: Customer[];
-  /** Create or update a customer (matched by id). */
-  saveCustomer: (customer: Customer) => void;
+  /** Create or update a customer (matched by id). Resolves with the saved customer (the server copy, with its real id, when online). */
+  /** Returns the server copy, or null (the reason is shown) when the save failed. */
+  saveCustomer: (customer: Customer) => Promise<Customer | null>;
   /** Receipts collected from customers (desk collections and older settlements). */
   customerPayments: CustomerPayment[];
   /** Take one payment from a customer: clears the previous balance first, then the oldest invoices. */
@@ -261,7 +263,8 @@ interface AppStoreValue {
   creditNotes: CreditNote[];
   settlements: RiderSettlement[];
 
-  createOrder: (input: CreateOrderInput) => Order;
+  /** Saves on the server first; returns the saved order, or null (the reason is shown) when it failed. */
+  createOrder: (input: CreateOrderInput) => Promise<Order | null>;
   advanceOrder: (orderId: string, status: OrderStatus, note?: string) => void;
   cancelOrder: (orderId: string, reason: string) => void;
   /** Collect a payment against an order's due (counter, bKash, bank). */
@@ -347,6 +350,7 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
   const [markAllNotifMut] = useMarkAllNotificationsReadMutation();
   const [createCustMut] = useCreateCustomerMutation();
   const [updateCustMut] = useUpdateCustomerMutation();
+  const [approveCustKycMut] = useApproveCustomerKycMutation();
   const [collectDueMut] = useCollectReceivableMutation();
   const [createOrderMut] = useCreateOrderMutation();
   const [advanceOrderMut] = useAdvanceOrderMutation();
@@ -392,7 +396,7 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     if (custPayQ.data?.items) {
       setCustomerPayments(
-        custPayQ.data.items.map((p) => ({
+        custPayQ.data.items.map((p): CustomerPayment => ({
           id: p.id,
           receiptNo: p.receiptNo,
           customerId: p.customerId,
@@ -413,6 +417,41 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => { if (returnsQ.data?.items) setReturns(returnsQ.data.items); }, [returnsQ.data]);
   useEffect(() => { if (cnQ.data?.items) setCreditNotes(cnQ.data.items); }, [cnQ.data]);
   useEffect(() => { if (setQ.data?.items) setSettlements(setQ.data.items); }, [setQ.data]);
+
+  /**
+   * When the server refuses a change, the screen must not keep showing it as if it was saved.
+   * resync() puts every list back to the last copy from the server and asks the server again.
+   */
+  const serverRef = useRef({ usersQ, rolesQ, settingsQ, notifQ, custQ, custPayQ, ordersQ, ridersQ, runsQ, returnsQ, cnQ, setQ });
+  serverRef.current = { usersQ, rolesQ, settingsQ, notifQ, custQ, custPayQ, ordersQ, ridersQ, runsQ, returnsQ, cnQ, setQ };
+  const resync = useCallback(() => {
+    const s = serverRef.current;
+    if (s.usersQ.data?.items) setUsers(s.usersQ.data.items);
+    if (s.rolesQ.data) setRoles(s.rolesQ.data);
+    if (s.settingsQ.data) setSettings((prev) => ({ ...prev, ...s.settingsQ.data } as AppSettings));
+    if (s.custQ.data?.items) setCustomers(s.custQ.data.items);
+    if (s.ordersQ.data?.items) setOrders(s.ordersQ.data.items);
+    if (s.ridersQ.data?.items) setRiders(s.ridersQ.data.items);
+    if (s.runsQ.data?.items) setRuns(s.runsQ.data.items);
+    if (s.returnsQ.data?.items) setReturns(s.returnsQ.data.items);
+    if (s.cnQ.data?.items) setCreditNotes(s.cnQ.data.items);
+    if (s.setQ.data?.items) setSettlements(s.setQ.data.items);
+    for (const q of Object.values(s)) {
+      try {
+        void q.refetch();
+      } catch {
+        /* query not started (signed out) */
+      }
+    }
+  }, []);
+  /** Error handler for a server call: says what was not saved and why, then shows the saved data again. */
+  const failed = useCallback(
+    (what: string) => (err: unknown) => {
+      notify(`${what} was NOT saved: ${apiErrorMessage(err, "the server did not answer")}. The screen now shows the saved data again.`, "warning");
+      resync();
+    },
+    [notify, resync]
+  );
 
   const seq = useRef(200);
   const nextNo = () => String(++seq.current).padStart(3, "0");
@@ -475,7 +514,7 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
     logAudit(exists ? "USER_UPDATED" : "USER_CREATED", "USERS", `${user.name} (${roleById[user.roleId]?.name ?? user.roleId}) ${exists ? "updated" : "invited"}. Status: ${user.status}.`);
     if (hasToken) {
       const req = exists && isUuid(user.id) ? updateUserMut({ id: user.id, body: user }) : createUserMut(user);
-      void req.unwrap().catch(() => notify(`Failed to sync user "${user.name}" to server.`, "warning"));
+      void req.unwrap().catch(failed(`User "${user.name}"`));
     }
   };
 
@@ -484,7 +523,7 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
     if (!user || user.status !== "INVITED" || id === currentUser?.id) return false;
     setUsers((prev) => prev.filter((u) => u.id !== id));
     logAudit("USER_INVITE_REVOKED", "USERS", `Invitation for ${user.name} (${user.email}) revoked.`);
-    if (hasToken && isUuid(id)) void deleteUserMut(id).unwrap().catch(() => notify("Failed to revoke invite on server.", "warning"));
+    if (hasToken && isUuid(id)) void deleteUserMut(id).unwrap().catch(failed("Removing the user"));
     return true;
   };
 
@@ -494,7 +533,7 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
     logAudit(exists ? "ROLE_UPDATED" : "ROLE_CREATED", "USERS", `Role "${role.name}" ${exists ? "updated" : "created"}.`);
     if (hasToken) {
       const req = exists && isUuid(role.id) ? updateRoleMut({ id: role.id, body: role }) : createRoleMut(role);
-      void req.unwrap().catch(() => notify(`Failed to sync role "${role.name}" to server.`, "warning"));
+      void req.unwrap().catch(failed(`Role "${role.name}"`));
     }
   };
 
@@ -503,7 +542,7 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
     if (!role || role.isSystem || users.some((u) => u.roleId === id)) return false;
     setRoles((prev) => prev.filter((r) => r.id !== id));
     logAudit("ROLE_DELETED", "USERS", `Role "${role.name}" deleted.`);
-    if (hasToken && isUuid(id)) void deleteRoleMut(id).unwrap().catch(() => notify("Failed to delete role on server.", "warning"));
+    if (hasToken && isUuid(id)) void deleteRoleMut(id).unwrap().catch(failed("Deleting the role"));
     return true;
   };
 
@@ -511,7 +550,7 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
     setSettings((prev) => ({ ...prev, [section]: value }));
     logAudit("SETTINGS_UPDATED", "SETTINGS", `${String(section)} settings changed.`);
     if (hasToken) {
-      void updateSettingMut({ section, value }).unwrap().catch(() => notify(`Failed to save ${String(section)} settings on server.`, "warning"));
+      void updateSettingMut({ section, value }).unwrap().catch(failed(`${String(section)} settings`));
     }
   };
 
@@ -519,48 +558,28 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
   const patchOrder = (id: string, fn: (o: Order) => Order) => setOrders((prev) => prev.map((o) => (o.id === id ? fn(o) : o)));
   const event = (status: OrderEvent["status"], label: string, note?: string): OrderEvent => ({ at: nowIso(), status, label, by: actor, note });
 
-  const createOrder = (input: CreateOrderInput): Order => {
-    const customer = customers.find((c) => c.id === input.customerId)!;
-    const n = settings.invoice.nextNumber;
-    setSettings((s) => ({ ...s, invoice: { ...s.invoice, nextNumber: s.invoice.nextNumber + 1 } }));
-    const id = `ord-${n}`;
-    const items = input.lines.map((l, i) =>
-      buildOrderLine(`${id}-l${i + 1}`, inventory.itemById[l.productId], l.packs, l.discountPct ?? 0, undefined, l.levelId)
-    );
-    const totals = orderTotals(items, input.deliveryCharge);
-    const status: OrderStatus = input.confirm ? "CONFIRMED" : "PLACED";
-    const order: Order = {
-      id,
-      orderNumber: `${settings.invoice.orderPrefix}202611-${String(n).padStart(4, "0")}`,
-      customerId: customer.id,
-      customerName: customer.businessName,
-      customerType: customer.customerType,
-      phone: customer.phone,
-      address: customer.address.fullAddress,
-      landmark: customer.address.landmark,
-      latitude: customer.address.latitude,
-      longitude: customer.address.longitude,
-      orderStatus: status,
-      paymentStatus: "PENDING",
-      paymentMethod: input.paymentMethod,
-      ...totals,
-      paidAmount: 0,
-      dueAmount: totals.grandTotal,
-      items,
-      createdAt: nowIso(),
-      notes: input.notes,
-      deliveryType: input.deliveryType,
-      createdBy: currentUser?.name,
-      timeline: [
-        event("PLACED", "Order placed"),
-        ...(input.confirm ? [event("CONFIRMED", "Order confirmed")] : []),
-      ],
-    };
-    setOrders((prev) => [order, ...prev]);
-    logAudit("ORDER_CREATED", "ORDERS", `${order.orderNumber} for ${customer.businessName}: ${formatCurrency(order.grandTotal)}.`);
-    pushNotification({ title: "New order placed", body: `${customer.businessName} · ${order.orderNumber} (${formatCurrency(order.grandTotal)})`, module: "orders", href: `/orders/${order.id}`, tone: "info" });
-    if (hasToken && isUuid(input.customerId) && input.lines.every((l) => isUuid(l.productId))) {
-      void createOrderMut({
+  const createOrder = async (input: CreateOrderInput): Promise<Order | null> => {
+    const customer = customers.find((c) => c.id === input.customerId);
+    if (!customer) {
+      notify("Choose a customer first.", "warning");
+      return null;
+    }
+    if (!hasToken) {
+      notify("You are signed out. Sign in again to save the order.", "warning");
+      return null;
+    }
+    if (!isUuid(input.customerId)) {
+      notify(`${customer.businessName} is not saved on the server yet, so the order cannot be saved. Add the customer again.`, "warning");
+      return null;
+    }
+    const unsaved = input.lines.find((l) => !isUuid(l.productId));
+    if (unsaved) {
+      notify(`${inventory.itemById[unsaved.productId]?.name ?? "A medicine"} is not saved on the server yet, so the order cannot be saved.`, "warning");
+      return null;
+    }
+    try {
+      // The server sets the order number, prices, totals and stock; the screen shows its copy.
+      const saved = await createOrderMut({
         customerId: input.customerId,
         lines: input.lines.map((l) => ({
           productId: l.productId,
@@ -573,11 +592,20 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
         paymentMethod: input.paymentMethod,
         notes: input.notes,
         confirm: input.confirm,
-      })
-        .unwrap()
-        .catch(() => notify("Order saved locally; server sync failed.", "warning"));
+      }).unwrap();
+      const order: Order = {
+        ...saved,
+        customerName: saved.customerName ?? customer.businessName,
+        items: saved.items ?? [],
+        timeline: saved.timeline ?? [],
+      };
+      setOrders((prev) => [order, ...prev.filter((o) => o.id !== order.id)]);
+      logAudit("ORDER_CREATED", "ORDERS", `${order.orderNumber} for ${customer.businessName}: ${formatCurrency(order.grandTotal)}.`);
+      return order;
+    } catch (err) {
+      notify(`Order was NOT saved: ${apiErrorMessage(err, "the server did not answer")}.`, "warning");
+      return null;
     }
-    return order;
   };
 
   const advanceOrder = (orderId: string, status: OrderStatus, note?: string) => {
@@ -590,7 +618,7 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
     const o = orderById[orderId];
     if (o) logAudit("ORDER_STATUS", "ORDERS", `${o.orderNumber}: ${ORDER_STATUS_META[o.orderStatus].label} → ${ORDER_STATUS_META[status].label}.`);
     if (hasToken && isUuid(orderId)) {
-      void advanceOrderMut({ id: orderId, status, note }).unwrap().catch(() => notify("Failed to update order status on server.", "warning"));
+      void advanceOrderMut({ id: orderId, status, note }).unwrap().catch(failed("Order status change"));
     }
   };
 
@@ -601,7 +629,7 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
     logAudit("ORDER_CANCELLED", "ORDERS", `${o.orderNumber} cancelled. Reason: ${reason}`);
     notify(`${o.orderNumber} cancelled.`, "warning");
     if (hasToken && isUuid(orderId)) {
-      void cancelOrderMut({ id: orderId, reason }).unwrap().catch(() => notify("Failed to cancel order on server.", "warning"));
+      void cancelOrderMut({ id: orderId, reason }).unwrap().catch(failed("Order cancellation"));
     }
   };
 
@@ -620,47 +648,68 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
     logAudit("PAYMENT_RECEIVED", "ACCOUNTS", `${o.orderNumber}: ${formatCurrency(amount)} via ${method}${reference ? ` (${reference})` : ""}. Due now ${formatCurrency(due)}.`);
     notify(`${formatCurrency(amount)} recorded against ${o.orderNumber}.`);
     if (hasToken && isUuid(orderId)) {
-      void recordOrderPayMut({ id: orderId, amount, method, reference }).unwrap().catch(() => notify("Failed to record payment on server.", "warning"));
+      void recordOrderPayMut({ id: orderId, amount, method, reference }).unwrap().catch(failed("Payment"));
     }
   };
 
   /* ---------- customers & collections ---------- */
-  const saveCustomer = (customer: Customer) => {
+  const saveCustomer = async (customer: Customer): Promise<Customer | null> => {
     const exists = customers.some((c) => c.id === customer.id);
     setCustomers((prev) => (exists ? prev.map((c) => (c.id === customer.id ? customer : c)) : [customer, ...prev]));
     logAudit(exists ? "CUSTOMER_UPDATED" : "CUSTOMER_CREATED", "CUSTOMERS", `${customer.businessName} (${customer.phone}) ${exists ? "updated" : "added"}.`);
-    notify(exists ? `${customer.businessName} updated.` : `${customer.businessName} added.`);
-    if (hasToken) {
-      const req =
-        exists && isUuid(customer.id)
-          ? updateCustMut({
-              id: customer.id,
-              body: {
-                businessName: customer.businessName,
-                ownerName: customer.ownerName,
-                whatsappNumber: customer.whatsappNumber,
-                email: customer.email || null,
-                creditLimit: customer.creditLimit,
-              },
-            })
-          : createCustMut({
-              customerTypeCode: customer.customerType,
-              businessName: customer.businessName,
-              ownerName: customer.ownerName,
-              phone: customer.phone,
-              whatsappNumber: customer.whatsappNumber,
-              email: customer.email || null,
-              creditLimit: customer.creditLimit,
-              address: {
-                title: "Main Store",
-                fullAddress: customer.address.fullAddress,
-                division: customer.address.division,
-                district: customer.address.district,
-                upazilaArea: customer.address.upazilaArea,
-                landmark: customer.address.landmark,
-              },
-            });
-      void req.unwrap().catch(() => notify(`Failed to sync customer "${customer.businessName}" to server.`, "warning"));
+    if (!hasToken) {
+      notify("You are signed out. Sign in again to save the customer.", "warning");
+      return null;
+    }
+    try {
+      if (exists && isUuid(customer.id)) {
+        await updateCustMut({
+          id: customer.id,
+          body: {
+            businessName: customer.businessName,
+            ownerName: customer.ownerName,
+            whatsappNumber: customer.whatsappNumber,
+            email: customer.email || null,
+            creditLimit: customer.creditLimit,
+          },
+        }).unwrap();
+        notify(`${customer.businessName} updated.`);
+        return customer;
+      }
+      let saved = await createCustMut({
+        customerTypeCode: customer.customerType,
+        businessName: customer.businessName,
+        ownerName: customer.ownerName,
+        phone: customer.phone,
+        whatsappNumber: customer.whatsappNumber,
+        email: customer.email || null,
+        creditLimit: customer.creditLimit,
+        address: {
+          title: "Main Store",
+          fullAddress: customer.address.fullAddress,
+          division: customer.address.division,
+          district: customer.address.district,
+          upazilaArea: customer.address.upazilaArea,
+          landmark: customer.address.landmark,
+        },
+      }).unwrap();
+      // The server registers every new customer as PENDING; approve it when the form asked for an active account.
+      if (customer.verificationStatus === "APPROVED" && saved.verificationStatus !== "APPROVED") {
+        saved = await approveCustKycMut({ id: saved.id, creditLimit: customer.creditLimit })
+          .unwrap()
+          .catch(() => {
+            notify(`${customer.businessName} was added but could not be approved. Approve them in Customers & KYC.`, "warning");
+            return saved;
+          });
+      }
+      const merged: Customer = { ...saved, currentDue: saved.currentDue || customer.currentDue };
+      // Swap the temporary local copy for the server one, so orders use the real customer id.
+      setCustomers((prev) => [merged, ...prev.filter((c) => c.id !== customer.id && c.id !== merged.id)]);
+      notify(`${customer.businessName} added.`);
+      return merged;
+    } catch (err) {
+      failed(`Customer "${customer.businessName}"`)(err);
+      return null;
     }
   };
 
@@ -732,7 +781,7 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
         note,
       })
         .unwrap()
-        .catch(() => notify("Collection saved locally; server sync failed.", "warning"));
+        .catch(failed("Due collection"));
     }
     return entry;
   };
@@ -788,7 +837,7 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
     logAudit("RUN_DISPATCHED", "DELIVERY", `${run.runNumber} created for ${rider.name}: ${picked.map((o) => o.orderNumber).join(", ")}. Stock issued FEFO.`);
     notify(`${run.runNumber} created for ${rider.name}. ${picked.length} stop(s), stock issued from warehouse.`);
     if (hasToken && isUuid(riderId) && picked.every((o) => isUuid(o.id))) {
-      void createRunMut({ riderId, orderIds: picked.map((o) => o.id) }).unwrap().catch(() => notify("Run created locally; server sync failed.", "warning"));
+      void createRunMut({ riderId, orderIds: picked.map((o) => o.id) }).unwrap().catch(failed("Delivery run"));
     }
     return run;
   };
@@ -796,7 +845,7 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
   const verifyRunLoad = (runId: string) => {
     setRuns((prev) => prev.map((r) => (r.id === runId ? { ...r, loadVerified: true } : r)));
     notify("Load sheet verified.");
-    if (hasToken && isUuid(runId)) void verifyLoadMut(runId).unwrap().catch(() => undefined);
+    if (hasToken && isUuid(runId)) void verifyLoadMut(runId).unwrap().catch(failed("Load check"));
   };
 
   const startRun = (runId: string) => {
@@ -811,7 +860,7 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
       )
     );
     notify(`${run.runNumber} started. Customers notified.`);
-    if (hasToken && isUuid(runId)) void startRunMut(runId).unwrap().catch(() => notify("Failed to start run on server.", "warning"));
+    if (hasToken && isUuid(runId)) void startRunMut(runId).unwrap().catch(failed("Starting the run"));
   };
 
   const recordDelivery = (orderId: string, outcome: DeliveryOutcome): ReturnRecord | null => {
@@ -955,7 +1004,7 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
         },
       })
         .unwrap()
-        .catch(() => notify("Delivery recorded locally; server sync failed.", "warning"));
+        .catch(failed("Delivery result"));
     }
     return ret;
   };
@@ -1027,7 +1076,7 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
         body: { cashReceived: input.cashReceived, goodsReceived: input.goodsReceived, note: input.note },
       })
         .unwrap()
-        .catch(() => notify("Settlement saved locally; server sync failed.", "warning"));
+        .catch(failed("Rider settlement"));
     }
     return settlement;
   };
@@ -1043,7 +1092,7 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
     patchReturn(returnId, (x) => ({ ...x, lines, status: "RECEIVED", receivedAt: nowIso(), receivedBy: actor, shortageQuantity: shortage }));
     logAudit("RETURN_RECEIVED", "RETURNS", `${r.returnNumber}: ${lines.reduce((s, l) => s + (l.receivedQuantity ?? 0), 0)} pack(s) received${shortage ? `, ${shortage} short` : ""}.`);
     notify(`${r.returnNumber} received into the returns bay.`);
-    if (hasToken && isUuid(returnId)) void receiveReturnMut({ id: returnId, received }).unwrap().catch(() => notify("Failed to receive return on server.", "warning"));
+    if (hasToken && isUuid(returnId)) void receiveReturnMut({ id: returnId, received }).unwrap().catch(failed("Return receipt"));
   };
 
   const inspectReturn = (returnId: string, decisions: Record<string, InspectionDecision>): CreditNote | null => {
@@ -1099,7 +1148,7 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
       `${r.returnNumber}: ${restocked} pack(s) restocked, ${quarantined} quarantined.${cn ? ` Credit note ${cn.creditNoteNumber} ${formatCurrency(cn.amount)}.` : ""}`
     );
     notify(`${r.returnNumber} completed: ${restocked} restocked, ${quarantined} quarantined.${cn ? ` ${cn.creditNoteNumber} issued.` : ""}`);
-    if (hasToken && isUuid(returnId)) void inspectReturnMut({ id: returnId, decisions }).unwrap().catch(() => notify("Inspection saved locally; server sync failed.", "warning"));
+    if (hasToken && isUuid(returnId)) void inspectReturnMut({ id: returnId, decisions }).unwrap().catch(failed("Return inspection"));
     return cn;
   };
 
@@ -1148,7 +1197,7 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
     if (hasToken && isUuid(input.orderId)) {
       void createRmaMut({ orderId: input.orderId, lines: input.lines, note: input.note, photoCount: input.photoCount })
         .unwrap()
-        .catch(() => notify("RMA saved locally; server sync failed.", "warning"));
+        .catch(failed("Return request"));
     }
     return rec;
   };
@@ -1159,7 +1208,7 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
     patchReturn(returnId, (x) => ({ ...x, status: "APPROVED", approvedBy: actor }));
     logAudit("RMA_APPROVED", "RETURNS", `${r.returnNumber} approved (${formatCurrency(r.totalValue)}).`);
     notify(`${r.returnNumber} approved. Schedule a pickup.`);
-    if (hasToken && isUuid(returnId)) void approveRmaMut(returnId).unwrap().catch(() => notify("Failed to approve RMA on server.", "warning"));
+    if (hasToken && isUuid(returnId)) void approveRmaMut(returnId).unwrap().catch(failed("Return approval"));
   };
 
   const rejectRma = (returnId: string, reason: string) => {
@@ -1168,7 +1217,7 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
     patchReturn(returnId, (x) => ({ ...x, status: "REJECTED", rejectedReason: reason }));
     logAudit("RMA_REJECTED", "RETURNS", `${r.returnNumber} rejected: ${reason}`);
     notify(`${r.returnNumber} rejected.`, "warning");
-    if (hasToken && isUuid(returnId)) void rejectRmaMut({ id: returnId, reason }).unwrap().catch(() => notify("Failed to reject RMA on server.", "warning"));
+    if (hasToken && isUuid(returnId)) void rejectRmaMut({ id: returnId, reason }).unwrap().catch(failed("Return rejection"));
   };
 
   const markRmaPickedUp = (returnId: string, riderId: string) => {
@@ -1178,7 +1227,7 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
     logAudit("RMA_PICKUP", "RETURNS", `${r.returnNumber} picked up by ${riderById[riderId]?.name ?? riderId}.`);
     notify(`${r.returnNumber} picked up. It will be received at the rider's settlement.`);
     if (hasToken && isUuid(returnId) && isUuid(riderId)) {
-      void pickupRmaMut({ id: returnId, riderId }).unwrap().catch(() => notify("Failed to assign pickup on server.", "warning"));
+      void pickupRmaMut({ id: returnId, riderId }).unwrap().catch(failed("Pickup assignment"));
     }
   };
 
@@ -1186,7 +1235,7 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
     setCreditNotes((prev) => prev.map((c) => (c.id === id ? { ...c, status } : c)));
     const cn = creditNotes.find((c) => c.id === id);
     if (cn) logAudit("CREDIT_NOTE_UPDATED", "ACCOUNTS", `${cn.creditNoteNumber} marked ${status.toLowerCase()}.`);
-    if (hasToken && isUuid(id)) void updateCnStatusMut({ id, status }).unwrap().catch(() => notify("Failed to update credit note on server.", "warning"));
+    if (hasToken && isUuid(id)) void updateCnStatusMut({ id, status }).unwrap().catch(failed("Credit note change"));
   };
 
   const value: AppStoreValue = {

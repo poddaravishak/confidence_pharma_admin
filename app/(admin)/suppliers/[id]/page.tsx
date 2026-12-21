@@ -6,13 +6,12 @@ import { useParams, useRouter } from "next/navigation";
 import { AlertTriangle, ClipboardList, FileText, Mail, MapPin, Phone, Plus, Receipt, Truck, Wallet } from "lucide-react";
 import { PAYMENT_METHOD_META, poTotals, supplierLedger, supplierSummary } from "@/lib/purchases";
 import { formatDay } from "@/lib/inventory";
-import { mockFinancialAccounts } from "@/lib/db/mock-data";
 import { cn, formatCurrency } from "@/lib/utils";
 import { Card, EmptyState, PageHeader, StatCard, Tabs, btn } from "@/components/ui";
 import { useInventory } from "@/components/inventory/InventoryProvider";
 import { usePurchases } from "@/components/purchases/PurchaseProvider";
 import { useAppStore } from "@/lib/store/AppStore";
-import { LateTag, OverdueTag, PaymentBadge, PoStatusBadge, RecordPaymentModal } from "@/components/purchases/shared";
+import { AccountName, LateTag, OverdueTag, PaymentBadge, PoStatusBadge, RecordPaymentModal } from "@/components/purchases/shared";
 import { Pagination, usePagination } from "@/components/ui/pagination";
 
 type Tab = "ORDERS" | "PAYMENTS" | "STATEMENT";
@@ -223,7 +222,7 @@ export default function SupplierDetailPage() {
                           <p className="font-medium text-apptext-primary">{PAYMENT_METHOD_META[p.method].label}</p>
                           {p.reference && <p className="font-mono text-apptext-secondary">{p.reference}</p>}
                         </td>
-                        <td className="px-3 py-3 text-xs text-apptext-secondary">{mockFinancialAccounts.find((a) => a.id === p.accountId)?.accountName ?? "—"}</td>
+                        <td className="px-3 py-3 text-xs text-apptext-secondary"><AccountName id={p.accountId} /></td>
                         <td className="px-4 py-3 text-right font-semibold tabular-nums text-emerald-700">{formatCurrency(p.amount)}</td>
                       </tr>
                     ))}

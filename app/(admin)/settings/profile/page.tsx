@@ -6,6 +6,8 @@ import { StaffUser } from "@/lib/types";
 import { countPermissions, hasPermission } from "@/lib/rbac";
 import { formatDateTime } from "@/lib/inventory";
 import { useAppStore } from "@/lib/store/AppStore";
+import { useChangePasswordMutation } from "@/lib/api/authApi";
+import { apiErrorMessage } from "@/lib/api/types";
 import { useInventory } from "@/components/inventory/InventoryProvider";
 import { cn, formatDate } from "@/lib/utils";
 import { Badge, Card, CardHeader, Field, Switch, btn, inputClass } from "@/components/ui";
@@ -114,7 +116,7 @@ function ProfileForm({ user }: { user: StaffUser }) {
           minLength={settings.security.passwordMinLength}
           onChanged={() => {
             logAudit("PASSWORD_CHANGED", "USERS", `${user.name} changed their password.`);
-            notify("Password changed. Other devices will be signed out.");
+            notify("Password changed. Use the new password next time you sign in.");
           }}
         />
 
@@ -158,6 +160,8 @@ function PasswordCard({ minLength, onChanged }: { minLength: number; onChanged: 
   const [form, setForm] = useState({ current: "", next: "", confirm: "" });
   const [show, setShow] = useState(false);
   const [touched, setTouched] = useState(false);
+  const [changePassword, changeState] = useChangePasswordMutation();
+  const [serverError, setServerError] = useState<string | null>(null);
 
   const errors = {
     current: !form.current ? "Enter your current password." : undefined,
@@ -175,18 +179,26 @@ function PasswordCard({ minLength, onChanged }: { minLength: number; onChanged: 
 
   return (
     <Card>
-      <CardHeader title="Change password" description="Demo only: passwords aren't stored." />
+      <CardHeader title="Change password" description="Saved on the server. Use the new password next time you sign in." />
       <form
         className="space-y-4 p-4 sm:p-5"
-        onSubmit={(e) => {
+        onSubmit={async (e) => {
           e.preventDefault();
           setTouched(true);
+          setServerError(null);
           if (!valid) return;
+          try {
+            await changePassword({ currentPassword: form.current, newPassword: form.next }).unwrap();
+          } catch (err) {
+            setServerError(apiErrorMessage(err, "Could not change the password."));
+            return;
+          }
           onChanged();
           setForm({ current: "", next: "", confirm: "" });
           setTouched(false);
         }}
       >
+        {serverError && <p className="rounded-lg border border-rose-200 bg-rose-50 p-2.5 text-sm text-rose-800">Password not changed: {serverError}</p>}
         {(
           [
             ["current", "Current password", "current-password"],
@@ -212,9 +224,9 @@ function PasswordCard({ minLength, onChanged }: { minLength: number; onChanged: 
             {show ? <EyeOff className="size-4" aria-hidden /> : <Eye className="size-4" aria-hidden />}
             {show ? "Hide passwords" : "Show passwords"}
           </button>
-          <button type="submit" className={btn.primary} disabled={touched && !valid}>
+          <button type="submit" className={btn.primary} disabled={(touched && !valid) || changeState.isLoading}>
             <KeyRound className="size-4" aria-hidden />
-            Update password
+            {changeState.isLoading ? "Saving…" : "Update password"}
           </button>
         </div>
       </form>

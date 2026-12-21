@@ -1,7 +1,7 @@
 "use client";
 
 import { FormSelect } from "@/components/ui/select";
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { ArrowRight, PackageCheck, Plus, Snowflake, Trash2, Truck, Warehouse as WarehouseIcon, X } from "lucide-react";
 import { StockTransfer, TransferStatus } from "@/lib/types";
 import { TRANSFER_META, batchState, fefoSort, formatBase, formatDateTime, formatPacks } from "@/lib/inventory";
@@ -276,8 +276,14 @@ function TransferRow({
 
 function NewTransferModal({ onClose }: { onClose: () => void }) {
   const { warehouses, batches, itemById, warehouseById, createTransfer, notify } = useInventory();
-  const [from, setFrom] = useState(warehouses[0].id);
-  const [to, setTo] = useState(warehouses[1].id);
+  const [from, setFrom] = useState(warehouses[0]?.id ?? "");
+  const [to, setTo] = useState(warehouses[1]?.id ?? warehouses[0]?.id ?? "");
+  useEffect(() => {
+    if ((!from || !warehouses.some((w) => w.id === from)) && warehouses[0]?.id) setFrom(warehouses[0].id);
+    if ((!to || !warehouses.some((w) => w.id === to)) && warehouses[0]?.id) {
+      setTo(warehouses[1]?.id ?? warehouses[0].id);
+    }
+  }, [warehouses, from, to]);
   const [lines, setLines] = useState<DraftLine[]>([emptyLine(1)]);
   const [note, setNote] = useState("");
   const [touched, setTouched] = useState(false);

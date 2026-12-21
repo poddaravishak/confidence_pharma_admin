@@ -49,6 +49,7 @@ export function QuickAddMedicine({
   const [packCost, setPackCost] = useState("");
   const [mrp, setMrp] = useState("");
   const [touched, setTouched] = useState(false);
+  const [saving, setSaving] = useState(false);
 
   const per = Math.max(1, Math.floor(Number(perPack) || 0));
   const cost = Number(packCost) || 0;
@@ -63,9 +64,9 @@ export function QuickAddMedicine({
   };
   const valid = Object.values(errors).every((e) => !e);
 
-  const save = () => {
+  const save = async () => {
     setTouched(true);
-    if (!valid) return;
+    if (!valid || saving) return;
     const id = `itm-${Date.now().toString(36)}`;
     const taken = new Set(items.map((i) => i.sku.toUpperCase()));
     const stem = name.trim().replace(/[^a-z0-9]/gi, "").slice(0, 6).toUpperCase() || "MED";
@@ -98,9 +99,13 @@ export function QuickAddMedicine({
       status: "ACTIVE",
       createdAt: new Date().toISOString(),
     };
-    addItem(item);
-    notify(`${item.name} added to the catalog.`);
-    onAdded(item);
+    setSaving(true);
+    // Wait for the server so the order uses the saved medicine (real id), not a temporary copy.
+    const saved = await addItem(item);
+    setSaving(false);
+    if (!saved) return;
+    notify(`${saved.name} added to the catalog.`);
+    onAdded(saved);
   };
 
   const err = (k: keyof typeof errors) => (touched ? errors[k] || undefined : undefined);
@@ -166,9 +171,9 @@ export function QuickAddMedicine({
         <button type="button" className={btn.secondary} onClick={onCancel}>
           Cancel
         </button>
-        <button type="button" className={cn(btn.success, "h-11 px-5 text-base")} onClick={save}>
+        <button type="button" className={cn(btn.success, "h-11 px-5 text-base")} onClick={() => void save()} disabled={saving}>
           <Check className="size-5" aria-hidden />
-          Save and add to order
+          {saving ? "Saving…" : "Save and add to order"}
         </button>
       </div>
     </div>

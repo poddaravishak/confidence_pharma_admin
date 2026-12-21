@@ -16,6 +16,7 @@ import {
   Tag,
   Trash2,
   TriangleAlert,
+  UserPlus,
   UserRound,
 } from "lucide-react";
 import { Customer, InventoryItem, Order, PaymentChannel, QuantityPricingTier } from "@/lib/types";
@@ -24,12 +25,13 @@ import { packLabel } from "@/lib/inventory";
 import { UnitLevel, defaultSaleLevel, formatQty, pluralUnit, qtyText, sellableLevels, unitLevels } from "@/lib/units";
 import { UnitSelect } from "@/components/units";
 import { TierQuote, quoteTier, tierRangeLabel, tierTable } from "@/lib/pricing";
-import { mockDeliveryZoneRules } from "@/lib/db/mock-data";
+import { useDeliveryRulesQuery } from "@/lib/api/ordersApi";
 import { useAppStore } from "@/lib/store/AppStore";
 import { useInventory } from "@/components/inventory/InventoryProvider";
 import { AccessDenied } from "@/components/auth";
 import { cn, formatCurrency } from "@/lib/utils";
 import { Badge, Card, CardHeader, EmptyState, Field, PageHeader, SearchInput, Switch, btn, inputClass } from "@/components/ui";
+import { CustomerFormModal } from "@/components/receivables/CustomerFormModal";
 import { DELIVERY_TYPE_META, customerTypeLabel, isCreditMethod, methodForChannel } from "@/components/orders/shared";
 
 type DeliveryType = NonNullable<Order["deliveryType"]>;
@@ -80,11 +82,13 @@ const isSellable = (i: InventoryItem) => i.isActive && (i.status === undefined |
 export default function NewOrderPage() {
   const router = useRouter();
   const { customers, orders, settings, can, createOrder, notify } = useAppStore();
+  const zoneRules = useDeliveryRulesQuery().data ?? [];
   const { items, itemById, stockByItem } = useInventory();
 
   const [customerId, setCustomerId] = useState<string | null>(null);
   const [customerQuery, setCustomerQuery] = useState("");
   const [showAllCustomers, setShowAllCustomers] = useState(false);
+  const [addingCustomer, setAddingCustomer] = useState(false);
   const [productQuery, setProductQuery] = useState("");
   const [lines, setLines] = useState<DraftLine[]>([]);
   const [deliveryType, setDeliveryType] = useState<DeliveryType>("STANDARD");
@@ -95,6 +99,20 @@ export default function NewOrderPage() {
   const [submitting, setSubmitting] = useState(false);
 
   const customer = customers.find((c) => c.id === customerId) ?? null;
+  const canAddCustomer = can("customers", "create");
+
+  const pickCustomer = (c: Customer) => {
+    setCustomerId(c.id);
+    setChargeOverride(null);
+    if (c.creditLimit <= 0 && payment === "CREDIT") setPayment("CASH");
+  };
+
+  /** Prefill the new-customer form with what was typed in the search box. */
+  const newCustomerDefaults = (() => {
+    const q = customerQuery.trim();
+    if (!q) return undefined;
+    return /^[+\d\s-]{6,}$/.test(q) ? { phone: q } : { businessName: q };
+  })();
 
   /* ---------- customer picker ---------- */
   const hiddenCustomers = customers.filter((c) => c.verificationStatus !== "APPROVED").length;
@@ -240,8 +258,8 @@ export default function NewOrderPage() {
   /* ---------- delivery charge ---------- */
   const zone =
     (customer &&
-      mockDeliveryZoneRules.find(
-        (z) => z.isActive && z.areasCovered.some((a) => a.toLowerCase() === customer.address.upazilaArea.toLowerCase())
+      zoneRules.find(
+        (z) => z.isActive && (z.areasCovered ?? []).some((a) => a.toLowerCase() === customer.address.upazilaArea.toLowerCase())
       )) ||
     DEFAULT_ZONE;
   const goodsNet = round2(priced.reduce((s, p) => s + p.line.lineTotal, 0));
@@ -294,11 +312,12 @@ export default function NewOrderPage() {
 
   const canConfirm = can("orders", "edit");
 
-  const submit = (confirm: boolean) => {
+  const submit = async (confirm: boolean) => {
     setTriedSubmit(true);
     if (errors.length || !customer || submitting) return;
     setSubmitting(true);
-    const order = createOrder({
+    // Saved on the server first; on failure the reason is shown and the form stays as it is.
+    const order = await createOrder({
       customerId: customer.id,
       lines: priced.map((p) => ({ productId: p.item.id, packs: p.line.quantity, discountPct: p.discountPct, levelId: p.level.id })),
       deliveryType: effectiveType,
@@ -307,6 +326,10 @@ export default function NewOrderPage() {
       notes: notes.trim() || undefined,
       confirm,
     });
+    if (!order) {
+      setSubmitting(false);
+      return;
+    }
     notify(`${order.orderNumber} ${confirm ? "placed and confirmed" : "placed"} for ${customer.businessName}.`);
     router.push(`/orders/${order.id}`);
   };
@@ -329,7 +352,18 @@ export default function NewOrderPage() {
         <div className="min-w-0 space-y-5">
           {/* 1. Customer */}
           <Card>
-            <CardHeader title="1. Customer" description="Only KYC-approved customers can order." />
+            <CardHeader
+              title="1. Customer"
+              description="Pick an existing customer, or add a new one if they are not in the list yet."
+              actions={
+                !customer && canAddCustomer ? (
+                  <button type="button" className={btn.primary} onClick={() => setAddingCustomer(true)}>
+                    <UserPlus className="size-4" aria-hidden />
+                    Add new customer
+                  </button>
+                ) : undefined
+              }
+            />
             <div className="p-4 sm:p-5">
               {customer ? (
                 <SelectedCustomer
@@ -343,6 +377,7 @@ export default function NewOrderPage() {
                 />
               ) : (
                 <div className="space-y-3">
+                  <p className="text-sm font-medium text-apptext-primary">Find an existing customer</p>
                   <SearchInput value={customerQuery} onChange={setCustomerQuery} placeholder="Search by shop, owner, area or phone" />
                   {hiddenCustomers > 0 && (
                     <Switch
@@ -353,7 +388,21 @@ export default function NewOrderPage() {
                     />
                   )}
                   {customerResults.length === 0 ? (
-                    <EmptyState icon={UserRound} title="No customers found" description="Check the spelling or search by phone number." />
+                    <div className="space-y-3">
+                      <EmptyState
+                        icon={UserRound}
+                        title="No customers found"
+                        description={canAddCustomer ? "Check the spelling, or add them as a new customer." : "Check the spelling or search by phone number."}
+                      />
+                      {canAddCustomer && (
+                        <div className="flex justify-center">
+                          <button type="button" className={btn.primary} onClick={() => setAddingCustomer(true)}>
+                            <UserPlus className="size-4" aria-hidden />
+                            Add {customerQuery.trim() ? `“${customerQuery.trim()}”` : "a new customer"}
+                          </button>
+                        </div>
+                      )}
+                    </div>
                   ) : (
                     <ul className="divide-y divide-slate-100 rounded-xl border border-slate-200">
                       {customerResults.map((c) => {
@@ -363,11 +412,7 @@ export default function NewOrderPage() {
                           <li key={c.id}>
                             <button
                               type="button"
-                              onClick={() => {
-                                setCustomerId(c.id);
-                                setChargeOverride(null);
-                                if (c.creditLimit <= 0 && payment === "CREDIT") setPayment("CASH");
-                              }}
+                              onClick={() => pickCustomer(c)}
                               className="flex w-full flex-col gap-1 px-3 py-2.5 text-left transition hover:bg-surface sm:flex-row sm:items-center sm:justify-between"
                             >
                               <span className="min-w-0">
@@ -703,6 +748,17 @@ export default function NewOrderPage() {
           </Card>
         </aside>
       </div>
+
+      {addingCustomer && (
+        <CustomerFormModal
+          defaults={newCustomerDefaults}
+          onClose={() => setAddingCustomer(false)}
+          onSaved={(c) => {
+            pickCustomer(c);
+            setCustomerQuery("");
+          }}
+        />
+      )}
     </div>
   );
 }

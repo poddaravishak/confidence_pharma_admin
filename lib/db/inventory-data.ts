@@ -15,8 +15,8 @@ import {
 } from "@/lib/types";
 import { mockSuppliers } from "@/lib/db/mock-data";
 
-/** Fixed "today" for the demo so expiry countdowns are stable. */
-export const DEMO_TODAY = "2026-11-04";
+/** Today in Dhaka (YYYY-MM-DD). Expiry countdowns and date checks use the real date. */
+export const DEMO_TODAY = new Date(Date.now() + 6 * 3600000).toISOString().slice(0, 10);
 
 export const STAFF = {
   inventoryManager: "Rashed Karim (Inventory Manager)",

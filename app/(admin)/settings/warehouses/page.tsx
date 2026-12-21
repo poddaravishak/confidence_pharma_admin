@@ -3,12 +3,17 @@
 import { FormSelect } from "@/components/ui/select";
 import React, { useMemo, useState } from "react";
 import Link from "next/link";
-import { Info, MapPin, Plus, ShieldAlert, Snowflake, Star, UserRound, Warehouse as WarehouseIcon } from "lucide-react";
+import { Info, MapPin, Pencil, Plus, ShieldAlert, Snowflake, Star, Trash2, UserRound, Warehouse as WarehouseIcon } from "lucide-react";
 import { Warehouse } from "@/lib/types";
 import { useAppStore } from "@/lib/store/AppStore";
 import { useInventory } from "@/components/inventory/InventoryProvider";
+import {
+  useCreateWarehouseMutation,
+  useDeleteWarehouseMutation,
+  useUpdateWarehouseMutation,
+} from "@/lib/api/inventoryApi";
 import { cn } from "@/lib/utils";
-import { Badge, Card, Field, Modal, Switch, btn, inputClass } from "@/components/ui";
+import { Badge, Card, EmptyState, Field, Modal, Switch, btn, inputClass } from "@/components/ui";
 import { ReadOnlyNotice, SettingsHeader, toNumber } from "@/components/settings/shared";
 
 type Zone = "AMBIENT" | "COLD" | "QUARANTINE";
@@ -33,14 +38,26 @@ const rackOf = (location: string) => {
 
 const zoneOf = (code: string): Zone => (/(^|-)CR(-|$)/.test(code) ? "COLD" : /^Q(-|$)/.test(code) ? "QUARANTINE" : "AMBIENT");
 
+function apiErrorMessage(err: unknown, fallback: string): string {
+  const data = (err as { data?: { message?: string } })?.data;
+  return data?.message || fallback;
+}
+
 export default function WarehousesPage() {
-  const { warehouses: seedWarehouses, batches } = useInventory();
+  const { warehouses, batches, notify: toast } = useInventory();
   const { can, notify } = useAppStore();
   const readOnly = !can("settings", "edit");
 
-  const [warehouses, setWarehouses] = useState<Warehouse[]>(seedWarehouses);
+  const [createWarehouse, { isLoading: isCreating }] = useCreateWarehouseMutation();
+  const [updateWarehouse, { isLoading: isUpdating }] = useUpdateWarehouseMutation();
+  const [deleteWarehouse, { isLoading: isDeleting }] = useDeleteWarehouseMutation();
+
   const [addedRacks, setAddedRacks] = useState<Rack[]>([]);
-  const [modal, setModal] = useState<{ kind: "warehouse" } | { kind: "rack"; warehouseId: string } | null>(null);
+  const [modal, setModal] = useState<
+    | { kind: "warehouse"; editing?: Warehouse }
+    | { kind: "rack"; warehouseId: string }
+    | null
+  >(null);
 
   const racks = useMemo(() => {
     const map = new Map<string, Rack>();
@@ -56,6 +73,16 @@ export default function WarehousesPage() {
   }, [batches, addedRacks]);
 
   const batchCount = (whId: string) => batches.filter((b) => b.warehouseId === whId && b.availableQuantity > 0).length;
+
+  const handleDelete = async (w: Warehouse) => {
+    if (!window.confirm(`Delete warehouse "${w.name}"?`)) return;
+    try {
+      await deleteWarehouse(w.id).unwrap();
+      notify(`${w.name} deleted.`);
+    } catch (err) {
+      toast(apiErrorMessage(err, `Failed to delete ${w.name}.`), "warning");
+    }
+  };
 
   return (
     <>
@@ -74,114 +101,166 @@ export default function WarehousesPage() {
       {readOnly && <ReadOnlyNotice />}
       <p className="flex items-start gap-2 text-xs text-apptext-secondary">
         <Info className="mt-px size-3.5 shrink-0 text-brand-blue" aria-hidden />
-        Demo: warehouses and racks added here last for this session only and don&apos;t appear in inventory screens. Stock levels live in{" "}
+        Warehouses are saved directly to the database and used across purchases, orders, and inventory. Rack locations are derived from live batches in{" "}
         <Link href="/inventory" className="font-medium text-brand-primary hover:underline">
           Inventory
         </Link>
         .
       </p>
 
-      <div className="space-y-4">
-        {warehouses.map((w) => {
-          const whRacks = racks.filter((r) => r.warehouseId === w.id);
-          const bins = whRacks.reduce((n, r) => n + r.bins.length, 0);
-          return (
-            <Card key={w.id}>
-              <div className="flex flex-col gap-4 p-4 sm:p-5 md:flex-row md:items-start md:justify-between">
-                <div className="flex min-w-0 gap-3">
-                  <span className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-brand-light text-brand-primary">
-                    <WarehouseIcon className="size-5" aria-hidden />
-                  </span>
-                  <div className="min-w-0 space-y-1.5">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <h3 className="font-semibold text-apptext-primary">{w.name}</h3>
-                      <Badge className="border-slate-200 bg-surface font-mono text-slate-600">{w.code}</Badge>
-                      {w.isPrimary && (
-                        <Badge className="border-brand-primary bg-brand-primary text-white">
-                          <Star className="size-3" aria-hidden />
-                          Primary
-                        </Badge>
-                      )}
-                      {w.hasColdRoom && (
-                        <Badge className="border-sky-200 bg-sky-50 text-sky-700">
-                          <Snowflake className="size-3" aria-hidden />
-                          Cold room
-                        </Badge>
-                      )}
+      {warehouses.length === 0 ? (
+        <Card>
+          <EmptyState
+            icon={WarehouseIcon}
+            title="No warehouses yet"
+            description="Add your first warehouse to start placing purchase orders and receiving stock."
+            action={
+              !readOnly && (
+                <button className={btn.primary} onClick={() => setModal({ kind: "warehouse" })}>
+                  <Plus className="size-4" aria-hidden />
+                  Add warehouse
+                </button>
+              )
+            }
+          />
+        </Card>
+      ) : (
+        <div className="space-y-4">
+          {warehouses.map((w) => {
+            const whRacks = racks.filter((r) => r.warehouseId === w.id);
+            const bins = whRacks.reduce((n, r) => n + r.bins.length, 0);
+            return (
+              <Card key={w.id}>
+                <div className="flex flex-col gap-4 p-4 sm:p-5 md:flex-row md:items-start md:justify-between">
+                  <div className="flex min-w-0 gap-3">
+                    <span className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-brand-light text-brand-primary">
+                      <WarehouseIcon className="size-5" aria-hidden />
+                    </span>
+                    <div className="min-w-0 space-y-1.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h3 className="font-semibold text-apptext-primary">{w.name}</h3>
+                        <Badge className="border-slate-200 bg-surface font-mono text-slate-600">{w.code}</Badge>
+                        {w.isPrimary && (
+                          <Badge className="border-brand-primary bg-brand-primary text-white">
+                            <Star className="size-3" aria-hidden />
+                            Primary
+                          </Badge>
+                        )}
+                        {w.hasColdRoom && (
+                          <Badge className="border-sky-200 bg-sky-50 text-sky-700">
+                            <Snowflake className="size-3" aria-hidden />
+                            Cold room
+                          </Badge>
+                        )}
+                      </div>
+                      <p className="flex items-start gap-1.5 text-sm text-apptext-secondary">
+                        <MapPin className="mt-0.5 size-3.5 shrink-0" aria-hidden />
+                        {w.address || "—"}
+                      </p>
+                      <p className="flex items-center gap-1.5 text-sm text-apptext-secondary">
+                        <UserRound className="size-3.5 shrink-0" aria-hidden />
+                        Manager: <span className="text-apptext-primary">{w.managerName || "—"}</span>
+                      </p>
                     </div>
-                    <p className="flex items-start gap-1.5 text-sm text-apptext-secondary">
-                      <MapPin className="mt-0.5 size-3.5 shrink-0" aria-hidden />
-                      {w.address}
-                    </p>
-                    <p className="flex items-center gap-1.5 text-sm text-apptext-secondary">
-                      <UserRound className="size-3.5 shrink-0" aria-hidden />
-                      Manager: <span className="text-apptext-primary">{w.managerName}</span>
-                    </p>
+                  </div>
+                  <div className="flex shrink-0 flex-col items-end gap-2">
+                    <dl className="grid shrink-0 grid-cols-3 gap-2 text-center">
+                      {[
+                        ["Racks", whRacks.length],
+                        ["Bins", bins],
+                        ["Live batches", batchCount(w.id)],
+                      ].map(([label, value]) => (
+                        <div key={label} className="rounded-lg bg-surface px-3 py-2">
+                          <dt className="text-xs text-apptext-secondary">{label}</dt>
+                          <dd className="text-lg font-semibold tabular-nums text-apptext-primary">{value}</dd>
+                        </div>
+                      ))}
+                    </dl>
+                    {!readOnly && (
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          className={btn.small}
+                          onClick={() => setModal({ kind: "warehouse", editing: w })}
+                        >
+                          <Pencil className="size-3.5" aria-hidden />
+                          Edit
+                        </button>
+                        <button
+                          type="button"
+                          className={cn(btn.small, "text-rose-600 hover:bg-rose-50 hover:text-rose-700")}
+                          disabled={isDeleting}
+                          onClick={() => void handleDelete(w)}
+                        >
+                          <Trash2 className="size-3.5" aria-hidden />
+                          Delete
+                        </button>
+                      </div>
+                    )}
                   </div>
                 </div>
-                <dl className="grid shrink-0 grid-cols-3 gap-2 text-center">
-                  {[
-                    ["Racks", whRacks.length],
-                    ["Bins", bins],
-                    ["Live batches", batchCount(w.id)],
-                  ].map(([label, value]) => (
-                    <div key={label} className="rounded-lg bg-surface px-3 py-2">
-                      <dt className="text-xs text-apptext-secondary">{label}</dt>
-                      <dd className="text-lg font-semibold tabular-nums text-apptext-primary">{value}</dd>
-                    </div>
-                  ))}
-                </dl>
-              </div>
 
-              <div className="border-t border-slate-100 px-4 py-3 sm:px-5">
-                <div className="mb-2 flex items-center justify-between gap-2">
-                  <p className="text-sm font-medium text-apptext-primary">Rack locations</p>
-                  {!readOnly && (
-                    <button className={btn.small} onClick={() => setModal({ kind: "rack", warehouseId: w.id })}>
-                      <Plus className="size-3.5" aria-hidden />
-                      Add rack location
-                    </button>
+                <div className="border-t border-slate-100 px-4 py-3 sm:px-5">
+                  <div className="mb-2 flex items-center justify-between gap-2">
+                    <p className="text-sm font-medium text-apptext-primary">Rack locations</p>
+                    {!readOnly && (
+                      <button className={btn.small} onClick={() => setModal({ kind: "rack", warehouseId: w.id })}>
+                        <Plus className="size-3.5" aria-hidden />
+                        Add rack location
+                      </button>
+                    )}
+                  </div>
+                  {whRacks.length === 0 ? (
+                    <p className="text-sm text-apptext-secondary">No racks recorded yet.</p>
+                  ) : (
+                    <ul className="flex flex-wrap gap-2">
+                      {whRacks.map((r) => (
+                        <li
+                          key={r.code}
+                          className={cn("rounded-lg border px-2.5 py-1.5 text-xs", ZONE_META[r.zone].className)}
+                          title={r.bins.join(", ")}
+                        >
+                          <span className="font-mono font-semibold">{r.code}</span>
+                          <span className="ml-1.5 opacity-80">
+                            {r.zone !== "AMBIENT" && `${ZONE_META[r.zone].label} · `}
+                            {r.bins.length} bin{r.bins.length === 1 ? "" : "s"}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                  {!w.hasColdRoom && (
+                    <p className="mt-2 flex items-center gap-1.5 text-xs text-amber-700">
+                      <ShieldAlert className="size-3.5" aria-hidden />
+                      No cold room: insulin, vaccines and other 2–8 °C items can&apos;t be stored here.
+                    </p>
                   )}
                 </div>
-                {whRacks.length === 0 ? (
-                  <p className="text-sm text-apptext-secondary">No racks recorded yet.</p>
-                ) : (
-                  <ul className="flex flex-wrap gap-2">
-                    {whRacks.map((r) => (
-                      <li
-                        key={r.code}
-                        className={cn("rounded-lg border px-2.5 py-1.5 text-xs", ZONE_META[r.zone].className)}
-                        title={r.bins.join(", ")}
-                      >
-                        <span className="font-mono font-semibold">{r.code}</span>
-                        <span className="ml-1.5 opacity-80">
-                          {r.zone !== "AMBIENT" && `${ZONE_META[r.zone].label} · `}
-                          {r.bins.length} bin{r.bins.length === 1 ? "" : "s"}
-                        </span>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-                {!w.hasColdRoom && (
-                  <p className="mt-2 flex items-center gap-1.5 text-xs text-amber-700">
-                    <ShieldAlert className="size-3.5" aria-hidden />
-                    No cold room: insulin, vaccines and other 2–8 °C items can&apos;t be stored here.
-                  </p>
-                )}
-              </div>
-            </Card>
-          );
-        })}
-      </div>
+              </Card>
+            );
+          })}
+        </div>
+      )}
 
       {modal?.kind === "warehouse" && (
         <WarehouseModal
           existing={warehouses}
+          editing={modal.editing}
+          saving={isCreating || isUpdating}
           onClose={() => setModal(null)}
-          onSave={(w) => {
-            setWarehouses((prev) => [...(w.isPrimary ? prev.map((p) => ({ ...p, isPrimary: false })) : prev), w]);
-            notify(`${w.name} added (demo).`);
-            setModal(null);
+          onSave={async (payload) => {
+            try {
+              if (modal.editing) {
+                await updateWarehouse({ id: modal.editing.id, body: payload }).unwrap();
+                notify(`${payload.name} updated.`);
+              } else {
+                await createWarehouse(payload).unwrap();
+                notify(`${payload.name} saved.`);
+              }
+              setModal(null);
+            } catch (err) {
+              toast(apiErrorMessage(err, "Failed to save warehouse."), "warning");
+            }
           }}
         />
       )}
@@ -193,7 +272,7 @@ export default function WarehousesPage() {
           onClose={() => setModal(null)}
           onSave={(r) => {
             setAddedRacks((prev) => [...prev, r]);
-            notify(`Rack ${r.code} added with ${r.bins.length} bin${r.bins.length === 1 ? "" : "s"} (demo).`);
+            notify(`Rack ${r.code} added with ${r.bins.length} bin${r.bins.length === 1 ? "" : "s"} (preview for this session).`);
             setModal(null);
           }}
         />
@@ -202,16 +281,36 @@ export default function WarehousesPage() {
   );
 }
 
-function WarehouseModal({ existing, onClose, onSave }: { existing: Warehouse[]; onClose: () => void; onSave: (w: Warehouse) => void }) {
-  const [form, setForm] = useState({ name: "", code: "", address: "", managerName: "", hasColdRoom: false, isPrimary: false });
+function WarehouseModal({
+  existing,
+  editing,
+  saving,
+  onClose,
+  onSave,
+}: {
+  existing: Warehouse[];
+  editing?: Warehouse;
+  saving: boolean;
+  onClose: () => void;
+  onSave: (w: Omit<Warehouse, "id">) => Promise<void>;
+}) {
+  const [form, setForm] = useState({
+    name: editing?.name ?? "",
+    code: editing?.code ?? "",
+    address: editing?.address ?? "",
+    managerName: editing?.managerName ?? "",
+    hasColdRoom: editing?.hasColdRoom ?? false,
+    isPrimary: editing?.isPrimary ?? existing.length === 0,
+  });
   const [touched, setTouched] = useState(false);
   const set = <K extends keyof typeof form>(k: K, v: (typeof form)[K]) => setForm((f) => ({ ...f, [k]: v }));
 
   const code = form.code.trim().toUpperCase();
+  const others = editing ? existing.filter((w) => w.id !== editing.id) : existing;
   const errors: Partial<Record<keyof typeof form, string>> = {};
   if (!form.name.trim()) errors.name = "Name is required.";
   if (!/^[A-Z0-9]{2,5}$/.test(code)) errors.code = "2–5 letters or digits.";
-  else if (existing.some((w) => w.code === code)) errors.code = "Code already in use.";
+  else if (others.some((w) => w.code.toUpperCase() === code)) errors.code = "Code already in use.";
   if (!form.address.trim()) errors.address = "Address is required.";
   if (!form.managerName.trim()) errors.managerName = "Manager is required.";
   const valid = Object.keys(errors).length === 0;
@@ -219,21 +318,20 @@ function WarehouseModal({ existing, onClose, onSave }: { existing: Warehouse[]; 
 
   return (
     <Modal
-      title="Add warehouse"
+      title={editing ? `Edit ${editing.name}` : "Add warehouse"}
       onClose={onClose}
       footer={
         <>
-          <button className={btn.secondary} onClick={onClose}>
+          <button className={btn.secondary} onClick={onClose} disabled={saving}>
             Cancel
           </button>
           <button
             className={btn.primary}
-            disabled={touched && !valid}
+            disabled={saving || (touched && !valid)}
             onClick={() => {
               setTouched(true);
               if (!valid) return;
-              onSave({
-                id: `wh-${Date.now().toString(36)}`,
+              void onSave({
                 name: form.name.trim(),
                 code,
                 address: form.address.trim(),
@@ -243,7 +341,7 @@ function WarehouseModal({ existing, onClose, onSave }: { existing: Warehouse[]; 
               });
             }}
           >
-            Add warehouse
+            {saving ? "Saving…" : editing ? "Save changes" : "Add warehouse"}
           </button>
         </>
       }

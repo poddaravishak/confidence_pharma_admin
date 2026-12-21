@@ -1,6 +1,7 @@
 "use client";
 
-import React, { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { apiErrorMessage } from "@/lib/api/types";
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import type {
   GoodsReceipt,
   PurchaseOrder,
@@ -18,8 +19,8 @@ import {
   useCancelPurchaseOrderMutation,
   useCloseShortPurchaseOrderMutation,
   useCreateDirectPurchaseMutation,
-  useCreateDraftsFromReorderMutation,
   useCreatePurchaseOrderMutation,
+  useCreateSupplierMutation,
   usePlacePurchaseOrderMutation,
   usePurchaseOrdersQuery,
   useReceivePurchaseOrderMutation,
@@ -72,6 +73,13 @@ export interface ReceiptInput {
   lines: ReceiptLineInput[];
 }
 
+/** Money handed to the supplier while placing the order. */
+export interface PayNowInput {
+  amount: number;
+  method: SupplierPaymentMethod;
+  reference?: string;
+}
+
 export interface PaymentInput {
   supplierId: string;
   purchaseOrderId?: string;
@@ -88,9 +96,16 @@ interface PurchaseContextValue {
   poById: Record<string, PurchaseOrder>;
   payments: SupplierPayment[];
 
-  createPurchaseOrder: (input: PoInput, opts?: { place?: boolean; source?: PurchaseOrder["source"] }) => string;
-  /** Drafts only */
-  updatePurchaseOrder: (id: string, input: PoInput) => void;
+  /**
+   * Saves the order on the server first and resolves to its id, or null when it
+   * could not be saved (the reason is shown as a message).
+   */
+  createPurchaseOrder: (
+    input: PoInput,
+    opts?: { place?: boolean; source?: PurchaseOrder["source"]; payNow?: PayNowInput }
+  ) => Promise<string | null>;
+  /** Drafts only. Resolves once the server has the change. */
+  updatePurchaseOrder: (id: string, input: PoInput) => Promise<boolean>;
   placeOrder: (id: string) => void;
   /** Receive goods against an ordered PO: posts stock and adds a bill. Returns the GRN id. */
   receivePurchaseOrder: (id: string, input: ReceiptInput) => string | null;
@@ -101,10 +116,11 @@ interface PurchaseContextValue {
   /** Goods arrived without a PO: creates a received PO + GRN in one step. */
   recordDirectPurchase: (
     po: Omit<PoInput, "expectedDate" | "orderDate"> & { date: string },
-    receipt: Omit<ReceiptInput, "lines" | "date"> & { lines: (Omit<ReceiptLineInput, "lineId"> & { lineIndex: number })[] }
+    receipt: Omit<ReceiptInput, "lines" | "date"> & { lines: (Omit<ReceiptLineInput, "lineId"> & { lineIndex: number })[] },
+    opts?: { payNow?: PayNowInput }
   ) => { poId: string; grnId: string } | null;
   /** Reorder screen: one draft PO per supplier in each item's purchase unit. */
-  createDraftsFromReorder: (lines: { itemId: string; packs: number }[]) => string[];
+  createDraftsFromReorder: (lines: { itemId: string; packs: number }[]) => Promise<string[]>;
   recordPayment: (input: PaymentInput) => string;
 }
 
@@ -123,7 +139,7 @@ const yymm = (date: string) => date.slice(2, 4) + date.slice(5, 7);
 const isUuid = (id: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id);
 
 export function PurchaseProvider({ children }: { children: React.ReactNode }) {
-  const { receiveStock, itemById, supplierById, warehouses, notify } = useInventory();
+  const { receiveStock, itemById, supplierById, suppliers, warehouses, notify } = useInventory();
   const { currentUser, currentRole, logAudit } = useAppStore();
   const hasToken = useAppSelector((s) => Boolean(s.auth.accessToken));
   const actor = currentUser ? `${currentUser.name} (${currentRole?.name ?? "Staff"})` : "System";
@@ -138,18 +154,45 @@ export function PurchaseProvider({ children }: { children: React.ReactNode }) {
   const [closeShortMut] = useCloseShortPurchaseOrderMutation();
   const [cancelPoMut] = useCancelPurchaseOrderMutation();
   const [directPurchaseMut] = useCreateDirectPurchaseMutation();
-  const [fromReorderMut] = useCreateDraftsFromReorderMutation();
   const [recordPayMut] = useRecordSupplierPaymentMutation();
+  const [createSupplierMut] = useCreateSupplierMutation();
 
   const [purchaseOrders, setPurchaseOrders] = useState<PurchaseOrder[]>([]);
   const [payments, setPayments] = useState<SupplierPayment[]>([]);
 
+  const [resyncTick, setResyncTick] = useState(0);
   useEffect(() => {
     if (poQuery.data?.items) setPurchaseOrders(poQuery.data.items);
-  }, [poQuery.data]);
+  }, [poQuery.data, resyncTick]);
   useEffect(() => {
     if (payQuery.data?.items) setPayments(payQuery.data.items);
-  }, [payQuery.data]);
+  }, [payQuery.data, resyncTick]);
+
+  /**
+   * When the server refuses a change, the screen must not keep showing it as if it was saved:
+   * put every list back to the last server copy and ask the server again.
+   */
+  const serverQueries = [poQuery, payQuery];
+  const serverRef = useRef(serverQueries);
+  serverRef.current = serverQueries;
+  const resync = useCallback(() => {
+    setResyncTick((t) => t + 1);
+    for (const q of serverRef.current) {
+      try {
+        void q.refetch();
+      } catch {
+        /* query not started (signed out) */
+      }
+    }
+  }, []);
+  /** Error handler for a server call: says what was not saved and why, then shows the saved data again. */
+  const failed = useCallback(
+    (what: string) => (err: unknown) => {
+      notify(`${what} was NOT saved: ${apiErrorMessage(err, "the server did not answer")}. The screen now shows the saved data again.`, "warning");
+      resync();
+    },
+    [notify, resync]
+  );
 
   const seq = useRef(100);
   const next = (prefix: string, date = PURCHASE_TODAY) => `${prefix}-${yymm(date)}-${String(++seq.current).padStart(3, "0")}`;
@@ -177,9 +220,34 @@ export function PurchaseProvider({ children }: { children: React.ReactNode }) {
 
   /* ---------- orders ---------- */
 
-  const createPurchaseOrder: PurchaseContextValue["createPurchaseOrder"] = (input, opts = {}) => {
+  /** Why a server call failed, in words a person can act on. */
+  const reason = (e: unknown) => {
+    const d = (e as { data?: { message?: string; error?: { message?: string } } })?.data;
+    return d?.message || d?.error?.message || ((e as { status?: string })?.status === "FETCH_ERROR" ? "the server can’t be reached" : "the server refused it");
+  };
+
+  /**
+   * Orders without a supplier ("local purchase") are kept under one supplier
+   * called "Local market", created the first time it is needed.
+   */
+  const LOCAL_SUPPLIER = "Local market";
+  const resolveSupplierId = async (id: string): Promise<string> => {
+    if (isUuid(id)) return id;
+    const known = suppliers.find((s) => isUuid(s.id) && (s.name === LOCAL_SUPPLIER || s.companyName === LOCAL_SUPPLIER));
+    if (known) return known.id;
+    const created = await createSupplierMut({
+      name: LOCAL_SUPPLIER,
+      companyName: LOCAL_SUPPLIER,
+      contactPerson: "Local purchase",
+      phone: "0000000000",
+      creditDays: 0,
+    }).unwrap();
+    return created.id;
+  };
+
+  /** The same order kept on this screen only (used when not signed in to the server). */
+  const createLocalOnly = (input: PoInput, place: boolean, source: PurchaseOrder["source"], payNow?: PayNowInput) => {
     const id = next("PO", input.orderDate);
-    const place = !!opts.place;
     const po: PurchaseOrder = {
       id,
       supplierId: input.supplierId,
@@ -192,16 +260,38 @@ export function PurchaseProvider({ children }: { children: React.ReactNode }) {
       note: input.note?.trim() || undefined,
       lines: toLines(input.lines),
       receipts: [],
-      source: opts.source ?? "MANUAL",
+      source,
       createdBy: actor,
       createdAt: nowIso(),
       ...(place ? { orderedAt: nowIso() } : {}),
     };
     setPurchaseOrders((prev) => [po, ...prev]);
-    logAudit(place ? "Purchase order placed" : "Purchase order drafted", "Purchases", `${id} · ${supplierName(input.supplierId)}`);
-    if (hasToken && isUuid(input.supplierId) && isUuid(input.warehouseId) && input.lines.every((l) => isUuid(l.itemId))) {
-      void createPoMut({
-        supplierId: input.supplierId,
+    if (payNow && input.supplierId)
+      recordPayment({ supplierId: input.supplierId, purchaseOrderId: id, date: input.orderDate, amount: payNow.amount, method: payNow.method, reference: payNow.reference, note: `Paid when placing ${id}` });
+    return id;
+  };
+
+  const createPurchaseOrder: PurchaseContextValue["createPurchaseOrder"] = async (input, opts = {}) => {
+    const place = !!opts.place;
+    const source = opts.source ?? "MANUAL";
+    const payNow = opts.payNow && opts.payNow.amount > 0 ? opts.payNow : undefined;
+    if (!hasToken) return createLocalOnly(input, place, source, payNow);
+
+    // Everything must exist on the server first, or the order can't be saved there.
+    if (!isUuid(input.warehouseId)) {
+      notify("Add a warehouse first (Settings → Warehouses), then try again.", "warning");
+      return null;
+    }
+    const unsaved = input.lines.find((l) => !isUuid(l.itemId));
+    if (unsaved) {
+      notify(`${itemById[unsaved.itemId]?.name ?? "A medicine"} is not saved yet. Remove it and add it again.`, "warning");
+      return null;
+    }
+
+    try {
+      const supplierId = await resolveSupplierId(input.supplierId);
+      const created = await createPoMut({
+        supplierId,
         warehouseId: input.warehouseId,
         orderDate: input.orderDate,
         expectedDate: input.expectedDate,
@@ -209,16 +299,31 @@ export function PurchaseProvider({ children }: { children: React.ReactNode }) {
         supplierRef: input.supplierRef,
         note: input.note,
         place,
-        source: opts.source ?? "MANUAL",
+        source,
         lines: input.lines.map((l) => ({ itemId: l.itemId, unitName: l.unitName, factor: l.factor, quantity: l.quantity, rate: l.rate })),
-      })
-        .unwrap()
-        .catch(() => notify("Purchase order saved locally; server sync failed.", "warning"));
+      }).unwrap();
+      setPurchaseOrders((prev) => [created, ...prev.filter((p) => p.id !== created.id)]);
+      const label = (created as PurchaseOrder & { poNumber?: string }).poNumber ?? created.id;
+      logAudit(place ? "Purchase order placed" : "Purchase order drafted", "Purchases", `${label} · ${supplierName(supplierId)}`);
+      if (payNow) {
+        recordPayment({
+          supplierId,
+          purchaseOrderId: created.id,
+          date: input.orderDate,
+          amount: payNow.amount,
+          method: payNow.method,
+          reference: payNow.reference,
+          note: `Paid when placing ${label}`,
+        });
+      }
+      return created.id;
+    } catch (e) {
+      notify(`Purchase order not saved: ${reason(e)}. Please try again.`, "warning");
+      return null;
     }
-    return id;
   };
 
-  const updatePurchaseOrder: PurchaseContextValue["updatePurchaseOrder"] = (id, input) => {
+  const updatePurchaseOrder: PurchaseContextValue["updatePurchaseOrder"] = async (id, input) => {
     patch(id, (po) =>
       po.status !== "DRAFT"
         ? po
@@ -235,11 +340,12 @@ export function PurchaseProvider({ children }: { children: React.ReactNode }) {
           }
     );
     logAudit("Purchase order edited", "Purchases", id);
-    if (hasToken && isUuid(id)) {
-      void updatePoMut({
+    if (!hasToken || !isUuid(id)) return true;
+    try {
+      await updatePoMut({
         id,
         body: {
-          supplierId: input.supplierId,
+          supplierId: await resolveSupplierId(input.supplierId),
           warehouseId: input.warehouseId,
           orderDate: input.orderDate,
           expectedDate: input.expectedDate,
@@ -248,9 +354,11 @@ export function PurchaseProvider({ children }: { children: React.ReactNode }) {
           note: input.note,
           lines: input.lines.map((l) => ({ itemId: l.itemId, unitName: l.unitName, factor: l.factor, quantity: l.quantity, rate: l.rate })),
         },
-      })
-        .unwrap()
-        .catch(() => notify("Failed to update PO on server.", "warning"));
+      }).unwrap();
+      return true;
+    } catch (e) {
+      notify(`Changes not saved: ${reason(e)}.`, "warning");
+      return false;
     }
   };
 
@@ -258,7 +366,7 @@ export function PurchaseProvider({ children }: { children: React.ReactNode }) {
     patch(id, (po) => (po.status === "DRAFT" ? { ...po, status: "ORDERED", orderedAt: nowIso() } : po));
     logAudit("Purchase order placed", "Purchases", id);
     if (hasToken && isUuid(id)) {
-      void placePoMut(id).unwrap().catch(() => notify("Failed to place PO on server.", "warning"));
+      void placePoMut(id).unwrap().catch(failed("Placing the order"));
     }
   };
 
@@ -276,6 +384,8 @@ export function PurchaseProvider({ children }: { children: React.ReactNode }) {
 
     const grnId = next("GRN", input.date);
     const result = receiveStock({
+      // The server adds the stock when it saves the receipt below.
+      localOnly: hasToken && isUuid(id),
       warehouseId: input.warehouseId,
       reference: `${grnId} / ${input.invoiceNo.trim()}`,
       supplierId: po.supplierId,
@@ -354,7 +464,7 @@ export function PurchaseProvider({ children }: { children: React.ReactNode }) {
         },
       })
         .unwrap()
-        .catch(() => notify("GRN saved locally; server sync failed.", "warning"));
+        .catch(failed("Received delivery"));
     }
     return grnId;
   };
@@ -367,7 +477,7 @@ export function PurchaseProvider({ children }: { children: React.ReactNode }) {
     );
     logAudit("Purchase order closed short", "Purchases", `${id} · ${reason}`);
     if (hasToken && isUuid(id)) {
-      void closeShortMut({ id, reason }).unwrap().catch(() => notify("Failed to close PO short on server.", "warning"));
+      void closeShortMut({ id, reason }).unwrap().catch(failed("Closing the order short"));
     }
   };
 
@@ -379,18 +489,21 @@ export function PurchaseProvider({ children }: { children: React.ReactNode }) {
     );
     logAudit("Purchase order cancelled", "Purchases", `${id} · ${reason}`);
     if (hasToken && isUuid(id)) {
-      void cancelPoMut({ id, reason }).unwrap().catch(() => notify("Failed to cancel PO on server.", "warning"));
+      void cancelPoMut({ id, reason }).unwrap().catch(failed("Order cancellation"));
     }
   };
 
-  const recordDirectPurchase: PurchaseContextValue["recordDirectPurchase"] = (poInput, receiptInput) => {
+  const recordDirectPurchase: PurchaseContextValue["recordDirectPurchase"] = (poInput, receiptInput, opts = {}) => {
     const poId = next("PO", poInput.date);
     const grnId = next("GRN", poInput.date);
     const poLines = toLines(poInput.lines);
     const lines = receiptInput.lines.filter((l) => l.quantity > 0 && poLines[l.lineIndex]);
     if (lines.length === 0) return null;
 
+    const toServer = hasToken && isUuid(poInput.supplierId) && isUuid(receiptInput.warehouseId);
     const result = receiveStock({
+      // The server adds the stock when it saves the direct purchase below.
+      localOnly: toServer,
       warehouseId: receiptInput.warehouseId,
       reference: `${grnId} / ${receiptInput.invoiceNo.trim()}`,
       supplierId: poInput.supplierId,
@@ -452,7 +565,11 @@ export function PurchaseProvider({ children }: { children: React.ReactNode }) {
     };
     setPurchaseOrders((prev) => [po, ...prev]);
     logAudit("Direct purchase received", "Purchases", `${poId} / ${grnId} · ${supplierName(poInput.supplierId)} · ${formatCurrency(result.value)}`);
-    if (hasToken && isUuid(poInput.supplierId) && isUuid(receiptInput.warehouseId)) {
+    const payNow = opts.payNow && opts.payNow.amount > 0 ? opts.payNow : undefined;
+    if (!toServer && payNow) {
+      recordPayment({ supplierId: poInput.supplierId, purchaseOrderId: poId, date: poInput.date, amount: payNow.amount, method: payNow.method, reference: payNow.reference, note: `Paid when receiving ${grnId}` });
+    }
+    if (toServer) {
       void directPurchaseMut({
         supplierId: poInput.supplierId,
         warehouseId: receiptInput.warehouseId,
@@ -478,12 +595,25 @@ export function PurchaseProvider({ children }: { children: React.ReactNode }) {
         }),
       })
         .unwrap()
-        .catch(() => notify("Direct purchase saved locally; server sync failed.", "warning"));
+        .then((res) => {
+          // Link the payment to the order the server created.
+          if (payNow)
+            recordPayment({
+              supplierId: poInput.supplierId,
+              purchaseOrderId: res.poId,
+              date: poInput.date,
+              amount: payNow.amount,
+              method: payNow.method,
+              reference: payNow.reference,
+              note: `Paid when receiving ${res.grnId}`,
+            });
+        })
+        .catch(failed("Purchase"));
     }
     return { poId, grnId };
   };
 
-  const createDraftsFromReorder: PurchaseContextValue["createDraftsFromReorder"] = (lines) => {
+  const createDraftsFromReorder: PurchaseContextValue["createDraftsFromReorder"] = async (lines) => {
     const bySupplier: Record<string, PoLineInput[]> = {};
     for (const l of lines) {
       const item = itemById[l.itemId];
@@ -498,7 +628,7 @@ export function PurchaseProvider({ children }: { children: React.ReactNode }) {
       });
     }
     const primary = (warehouses.find((w) => w.isPrimary) ?? warehouses[0])?.id ?? "";
-    const ids = Object.entries(bySupplier).map(([supplierId, poLines]) => {
+    const ids = await Promise.all(Object.entries(bySupplier).map(([supplierId, poLines]) => {
       const lead = Math.max(...poLines.map((pl) => itemById[pl.itemId].leadTimeDays));
       return createPurchaseOrder(
         {
@@ -512,11 +642,8 @@ export function PurchaseProvider({ children }: { children: React.ReactNode }) {
         },
         { source: "REORDER" }
       );
-    });
-    if (hasToken && lines.every((l) => isUuid(l.itemId))) {
-      void fromReorderMut({ lines }).unwrap().catch(() => undefined);
-    }
-    return ids;
+    }));
+    return ids.filter((x): x is string => !!x);
   };
 
   /* ---------- payments ---------- */
@@ -554,7 +681,7 @@ export function PurchaseProvider({ children }: { children: React.ReactNode }) {
         note: input.note,
       })
         .unwrap()
-        .catch(() => notify("Payment saved locally; server sync failed.", "warning"));
+        .catch(failed("Supplier payment"));
     }
     return id;
   };

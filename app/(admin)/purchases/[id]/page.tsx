@@ -9,10 +9,12 @@ import {
   Check,
   CircleSlash,
   FileText,
+  HandCoins,
   PackageCheck,
   PackagePlus,
   Pencil,
   Printer,
+  ReceiptText,
   Send,
   Wallet,
 } from "lucide-react";
@@ -25,12 +27,12 @@ import {
   lineOrderedBase,
   linePendingBase,
   lineReceivedValue,
+  poLabel,
   poPayments,
   poTotals,
 } from "@/lib/purchases";
 import { formatBase, formatDateTime, formatDay } from "@/lib/inventory";
-import { qtyText } from "@/lib/units";
-import { mockFinancialAccounts } from "@/lib/db/mock-data";
+import { pluralUnit, qtyText } from "@/lib/units";
 import { cn, formatCurrency } from "@/lib/utils";
 import { Card, CardHeader, EmptyState, PageHeader, btn } from "@/components/ui";
 import { useInventory } from "@/components/inventory/InventoryProvider";
@@ -38,6 +40,7 @@ import { usePurchases } from "@/components/purchases/PurchaseProvider";
 import { useAppStore } from "@/lib/store/AppStore";
 import { ReceiveStockModal } from "@/components/inventory/ReceiveStockModal";
 import {
+  AccountName,
   LateTag,
   OverdueTag,
   PaymentBadge,
@@ -91,7 +94,7 @@ export default function PurchaseOrderDetailPage() {
             Purchase orders
           </Link>
         }
-        title={po.id}
+        title={poLabel(po)}
         description={
           <span className="flex flex-wrap items-center gap-2">
             <PoStatusBadge po={po} />
@@ -122,7 +125,7 @@ export default function PurchaseOrderDetailPage() {
                   className={btn.primary}
                   onClick={() => {
                     placeOrder(po.id);
-                    notify(`${po.id} placed with ${supplier?.name}. Waiting for delivery by ${formatDay(po.expectedDate)}.`);
+                    notify(`${poLabel(po)} placed with ${supplier?.name}. Waiting for delivery by ${formatDay(po.expectedDate)}.`);
                   }}
                 >
                   <Send className="size-4" aria-hidden />
@@ -159,6 +162,8 @@ export default function PurchaseOrderDetailPage() {
       />
 
       <Stepper po={po} t={t} />
+
+      <MoneySummary po={po} t={t} />
 
       {/* Alerts */}
       {po.status === "CANCELLED" && (
@@ -221,8 +226,22 @@ export default function PurchaseOrderDetailPage() {
                           <p className="font-medium text-apptext-primary">{qtyText(l.quantity, l.unitName)}</p>
                           {item && l.factor > 1 && <p className="text-xs text-apptext-secondary">{formatBase(orderedBase, item)}</p>}
                         </td>
-                        <td className="px-3 py-3 text-right tabular-nums">{formatCurrency(l.rate)}</td>
-                        <td className="px-3 py-3 text-right font-medium tabular-nums">{formatCurrency(lineAmount(l))}</td>
+                        <td className="px-3 py-3 text-right tabular-nums">
+                          <p className="text-apptext-primary">
+                            {formatCurrency(l.rate)} <span className="text-xs text-apptext-secondary">/ {pluralUnit(l.unitName, 1)}</span>
+                          </p>
+                          {item && l.factor > 1 && (
+                            <p className="text-xs text-apptext-secondary">
+                              {formatCurrency(Math.round((l.rate / l.factor) * 100) / 100)} / {pluralUnit(item.baseUnit, 1)}
+                            </p>
+                          )}
+                        </td>
+                        <td className="px-3 py-3 text-right tabular-nums">
+                          <p className="font-medium text-apptext-primary">{formatCurrency(lineAmount(l))}</p>
+                          <p className="text-xs text-apptext-secondary">
+                            {l.quantity} × {formatCurrency(l.rate)}
+                          </p>
+                        </td>
                         <td className="px-3 py-3">
                           <ReceivedBar pct={pct} />
                           <p className="mt-0.5 text-xs text-apptext-secondary tabular-nums">
@@ -358,7 +377,7 @@ export default function PurchaseOrderDetailPage() {
                           <p className="font-medium text-apptext-primary">{PAYMENT_METHOD_META[p.method].label}</p>
                           {p.reference && <p className="font-mono text-apptext-secondary">{p.reference}</p>}
                         </td>
-                        <td className="px-3 py-2.5 text-xs text-apptext-secondary">{mockFinancialAccounts.find((a) => a.id === p.accountId)?.accountName ?? "—"}</td>
+                        <td className="px-3 py-2.5 text-xs text-apptext-secondary"><AccountName id={p.accountId} /></td>
                         <td className="px-4 py-2.5 text-right font-semibold tabular-nums text-emerald-700">{formatCurrency(p.amount)}</td>
                       </tr>
                     ))}
@@ -443,27 +462,27 @@ export default function PurchaseOrderDetailPage() {
       {printing && <PurchaseOrderPrintModal po={po} onClose={() => setPrinting(false)} />}
       {cancelling && (
         <ReasonModal
-          title={`Cancel ${po.id}?`}
+          title={`Cancel ${poLabel(po)}?`}
           subtitle="Nothing has been received, so no stock or bill is affected."
           confirmLabel="Cancel order"
           placeholder="e.g. Supplier out of stock"
           onConfirm={(reason) => {
             cancelPurchaseOrder(po.id, reason);
-            notify(`${po.id} cancelled.`, "warning");
+            notify(`${poLabel(po)} cancelled.`, "warning");
           }}
           onClose={() => setCancelling(false)}
         />
       )}
       {closing && (
         <ReasonModal
-          title={`Close ${po.id} short?`}
+          title={`Close ${poLabel(po)} short?`}
           subtitle={`Stop waiting for the remaining ${formatCurrency(t.pendingValue)} of goods. The bill stays at ${formatCurrency(t.billed)}.`}
           confirmLabel="Close short"
           tone="primary"
           placeholder="e.g. Supplier can’t supply the remaining gloves this month"
           onConfirm={(reason) => {
             closeShort(po.id, reason);
-            notify(`${po.id} closed. Billed ${formatCurrency(t.billed)} for what arrived.`);
+            notify(`${poLabel(po)} closed. Billed ${formatCurrency(t.billed)} for what arrived.`);
           }}
           onClose={() => setClosing(false)}
         />
@@ -473,6 +492,45 @@ export default function PurchaseOrderDetailPage() {
 }
 
 /* ------------------------------------------------------------------ */
+
+/**
+ * Total · Paid · Due at a glance. Until the goods arrive the due is worked out
+ * from the order total; after that from what was actually received (the bill).
+ */
+function MoneySummary({ po, t }: { po: PurchaseOrder; t: PoTotals }) {
+  if (po.status === "CANCELLED") return null;
+  const stillComing = po.status === "DRAFT" || po.status === "ORDERED" || po.status === "PARTIALLY_RECEIVED";
+  const basis = stillComing ? t.ordered : t.billed;
+  const toPay = Math.max(0, Math.round((basis - t.paid) * 100) / 100);
+  const extra = Math.max(0, Math.round((t.paid - basis) * 100) / 100);
+  const tiles = [
+    { label: "Order total", value: formatCurrency(t.ordered), sub: `${po.lines.length} ${po.lines.length === 1 ? "medicine" : "medicines"}`, icon: ReceiptText, cls: "bg-slate-50 text-slate-700" },
+    { label: "Paid to supplier", value: formatCurrency(t.paid), sub: t.paid > 0 ? "Recorded payments" : "Nothing paid yet", icon: HandCoins, cls: "bg-emerald-50 text-emerald-800" },
+    extra > 0
+      ? { label: "Paid extra (advance)", value: formatCurrency(extra), sub: "Kept with the supplier", icon: Wallet, cls: "bg-violet-50 text-violet-800" }
+      : {
+          label: "Due to supplier",
+          value: formatCurrency(toPay),
+          sub: toPay <= 0 ? "Fully paid" : t.dueDate ? `Pay by ${formatDay(t.dueDate)}` : "Pay after delivery",
+          icon: Wallet,
+          cls: toPay > 0 ? (t.overdueDays > 0 ? "bg-rose-50 text-rose-800" : "bg-amber-50 text-amber-800") : "bg-emerald-50 text-emerald-800",
+        },
+  ];
+  return (
+    <div className="grid gap-3 sm:grid-cols-3">
+      {tiles.map((x) => (
+        <div key={x.label} className={cn("rounded-xl p-4", x.cls)}>
+          <p className="flex items-center gap-1.5 text-xs font-medium">
+            <x.icon className="size-4" aria-hidden />
+            {x.label}
+          </p>
+          <p className="mt-1 text-2xl font-bold tabular-nums">{x.value}</p>
+          <p className="text-xs opacity-80">{x.sub}</p>
+        </div>
+      ))}
+    </div>
+  );
+}
 
 function Row({ label, value, valueClass }: { label: string; value: React.ReactNode; valueClass?: string }) {
   return (

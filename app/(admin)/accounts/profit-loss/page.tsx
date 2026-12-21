@@ -5,30 +5,42 @@ import Link from "next/link";
 import { Printer, Scale, TrendingDown, TrendingUp, Wallet } from "lucide-react";
 import { useAppStore } from "@/lib/store/AppStore";
 import {
-  ANALYTICS_TODAY,
+  DailyPoint,
   DateRange,
-  HISTORY_START,
-  OPEX_CATEGORIES,
   SeriesRow,
   Summary,
   addDays,
   bucketize,
   changePct,
   comparePrevious,
-  dhakaDay,
+  dhakaToday,
   getSeries,
+  previousRange,
   rangeLength,
+  resolveRange,
   weekStart,
-} from "@/lib/db/analytics-data";
+} from "@/lib/analytics/core";
+import { LIVE_POLL_MS, useAnalyticsDailyQuery } from "@/lib/api/analyticsApi";
+import { apiErrorMessage } from "@/lib/api/types";
+import { useFinance } from "@/components/finance/FinanceProvider";
 import { cn } from "@/lib/utils";
 import { PageHeader, btn } from "@/components/ui";
 import { DateRangePicker } from "@/components/dashboard/DateRangePicker";
-import { ChartCard, Delta, HBarList, KpiCard } from "@/components/analytics/primitives";
+import { ChartCard, Delta, ErrorBanner, HBarList, KpiCard } from "@/components/analytics/primitives";
 import { TimeSeriesChart, labelRows } from "@/components/analytics/charts";
 import { DataTable, Column, ExportButton, downloadCsv } from "@/components/analytics/DataTable";
 import { SERIES } from "@/components/analytics/theme";
 import { compareLabel, monthLabel, pct, rangeLabel, taka, takaCompact } from "@/components/analytics/format";
-import { useDateRange, useLiveHistory } from "@/components/analytics/useAnalytics";
+
+/** Summary plus the profit lines the P&L needs. Everything comes from GET /analytics/daily. */
+type PL = Summary & { totalExpenses: number; netProfit: number; netMargin: number };
+const withProfit = <T extends Summary>(s: T): T & PL => {
+  const totalExpenses = s.expenses + s.salaries;
+  const netProfit = s.grossProfit - totalExpenses;
+  return { ...s, totalExpenses, netProfit, netMargin: s.revenue > 0 ? (netProfit / s.revenue) * 100 : 0 };
+};
+/** Date (YYYY-MM-DD) in Dhaka for an ISO timestamp. */
+const dhakaDay = (iso: string) => new Date(Date.parse(iso) + 6 * 3600000).toISOString().slice(0, 10);
 
 /* ------------------------------------------------------------------ */
 /* Statement lines                                                     */
@@ -42,7 +54,7 @@ interface StatementLine {
   kind: LineKind;
   /** Sign shown in the statement: costs are subtracted. */
   sign?: 1 | -1;
-  value?: (s: Summary) => number;
+  value?: (s: PL) => number;
   /** For costs, a rise is bad. */
   upIsGood?: boolean;
   indent?: boolean;
@@ -54,13 +66,9 @@ const LINES: StatementLine[] = [
   { id: "net", label: "Net sales", kind: "subtotal", value: (s) => s.revenue },
   { id: "cogs", label: "Cost of goods sold (weighted average)", kind: "line", sign: -1, value: (s) => s.cogs, upIsGood: false },
   { id: "gp", label: "Gross profit", kind: "subtotal", value: (s) => s.grossProfit },
-  { id: "opex-h", label: "Operating expenses", kind: "heading" },
-  ...OPEX_CATEGORIES.map(
-    (o): StatementLine => ({ id: `opex-${o.id}`, label: o.label, kind: "line", sign: -1, value: (s) => s.opex[o.id], upIsGood: false, indent: true })
-  ),
-  { id: "opex", label: "Total operating expenses", kind: "subtotal", sign: -1, value: (s) => s.opexTotal, upIsGood: false },
-  { id: "salaries", label: "Salaries and wages", kind: "line", sign: -1, value: (s) => s.salaries, upIsGood: false },
-  { id: "damage", label: "Damage and expiry write-offs", kind: "line", sign: -1, value: (s) => s.damageLoss, upIsGood: false },
+  { id: "opex-h", label: "Expenses", kind: "heading" },
+  { id: "opex", label: "Operating expenses (approved)", kind: "line", sign: -1, value: (s) => s.expenses, upIsGood: false, indent: true },
+  { id: "salaries", label: "Salaries paid", kind: "line", sign: -1, value: (s) => s.salaries, upIsGood: false, indent: true },
   { id: "expenses", label: "Total expenses", kind: "subtotal", sign: -1, value: (s) => s.totalExpenses, upIsGood: false },
   { id: "netprofit", label: "Net profit", kind: "total", value: (s) => s.netProfit },
 ];
@@ -81,26 +89,37 @@ function monthWindow(to: string): Pick<DateRange, "from" | "to"> {
 
 export default function ProfitLossPage() {
   const { can, creditNotes, settings } = useAppStore();
-  const history = useLiveHistory();
-  const [range, setRange] = useDateRange("mtd");
+  const { expenses } = useFinance();
+  const [range, setRange] = React.useState<DateRange>(() => resolveRange("mtd"));
   const canExport = can("accounts", "export");
+  const today = dhakaToday();
 
-  const cmp = useMemo(() => comparePrevious(range, history), [range, history]);
-  const s = cmp.period;
-  const p = cmp.prior;
-
-  const months = useMemo(() => {
-    const rows = bucketize(getSeries(monthWindow(range.to), history), "month");
-    return labelRows(rows, "month");
-  }, [history, range]);
-
+  const months6 = monthWindow(range.to);
   const marginWindow = useMemo(() => {
     const len = rangeLength(range);
     return len >= 56 ? range : { from: weekStart(addDays(range.to, -55)), to: range.to };
   }, [range]);
+  // One request covers the period, the period before it, the six-month chart and the margin trend.
+  const from = [range.from, previousRange(range).from, months6.from, marginWindow.from].sort()[0];
+  const q = useAnalyticsDailyQuery(
+    { from, to: range.to },
+    { pollingInterval: range.to >= today ? LIVE_POLL_MS : 0, skipPollingIfUnfocused: true, refetchOnMountOrArgChange: 30 }
+  );
+  const history: DailyPoint[] = useMemo(() => q.data?.points ?? [], [q.data]);
+
+  const cmp = useMemo(() => comparePrevious(range, history, today), [range, history, today]);
+  const s = useMemo(() => withProfit(cmp.period), [cmp]);
+  const p = useMemo(() => withProfit(cmp.prior), [cmp]);
+  const change = (key: keyof PL) => (cmp.comparable ? changePct(s[key], p[key]) : null);
+
+  const months = useMemo(() => {
+    const rows = bucketize(getSeries(months6, history), "month").map(withProfit);
+    return labelRows(rows, "month");
+  }, [history, months6.from, months6.to]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const marginRows = useMemo(() => {
     const gran = rangeLength(marginWindow) > 200 ? "month" : "week";
-    return labelRows(bucketize(getSeries(marginWindow, history), gran), gran);
+    return labelRows(bucketize(getSeries(marginWindow, history), gran).map(withProfit), gran);
   }, [history, marginWindow]);
 
   const periodNotes = useMemo(
@@ -111,22 +130,24 @@ export default function ProfitLossPage() {
     [creditNotes, range]
   );
 
+  // Breakdown by category from the approved expenses list; salaries from the report.
   const expenseItems = useMemo(() => {
+    const byCat = new Map<string, number>();
+    for (const e of expenses) {
+      if (e.status !== "APPROVED" || e.date < range.from || e.date > range.to) continue;
+      byCat.set(e.category, (byCat.get(e.category) ?? 0) + e.amount);
+    }
     const list = [
-      ...OPEX_CATEGORIES.map((o) => ({ id: o.id, label: o.label, value: s.opex[o.id] })),
-      { id: "salaries", label: "Salaries and wages", value: s.salaries },
-      { id: "damage", label: "Damage and expiry write-offs", value: s.damageLoss },
-    ].sort((a, b) => b.value - a.value);
-    return list.map((e) => ({
-      id: e.id,
-      label: e.label,
-      value: e.value,
-      display: takaCompact(e.value),
-      sub: pct(s.totalExpenses ? (e.value / s.totalExpenses) * 100 : 0, 0),
-    }));
-  }, [s]);
+      ...Array.from(byCat.entries()).map(([label, value]) => ({ id: label, label, value })),
+      { id: "salaries", label: "Salaries paid", value: s.salaries },
+    ]
+      .filter((e) => e.value > 0)
+      .sort((x, y) => y.value - x.value);
+    const total = list.reduce((n, e) => n + e.value, 0);
+    return list.map((e) => ({ ...e, display: takaCompact(e.value), sub: pct(total ? (e.value / total) * 100 : 0, 0) }));
+  }, [expenses, range, s.salaries]);
 
-  const monthColumns: Column<SeriesRow & { label: string }>[] = [
+  const monthColumns: Column<SeriesRow & PL & { label: string }>[] = [
     { key: "month", label: "Month", value: (r) => r.key, render: (r) => `${monthLabel(r.key, true)}${r.incomplete ? " *" : ""}` },
     { key: "revenue", label: "Net sales", align: "right", value: (r) => Math.round(r.revenue), render: (r) => taka(r.revenue) },
     { key: "grossProfit", label: "Gross profit", align: "right", value: (r) => Math.round(r.grossProfit), render: (r) => taka(r.grossProfit) },
@@ -164,10 +185,10 @@ export default function ProfitLossPage() {
           </Link>
         }
         title="Profit and loss"
-        description="Management P&L on a weighted-average cost basis. Expenses are accrued daily from the monthly budget."
+        description="Built from your real sales, returns, stock cost, approved expenses and salaries. Updates by itself."
         actions={
           <>
-            <DateRangePicker value={range} onChange={setRange} today={ANALYTICS_TODAY} minDate={HISTORY_START} />
+            <DateRangePicker value={range} onChange={setRange} />
             {canExport && <ExportButton onClick={exportStatement} label="Export statement" />}
             <button type="button" onClick={() => window.print()} className={btn.secondary}>
               <Printer className="size-4" aria-hidden />
@@ -177,16 +198,19 @@ export default function ProfitLossPage() {
         }
       />
 
+      {q.error && <ErrorBanner message={apiErrorMessage(q.error, "Could not load the profit and loss figures.")} onRetry={q.refetch} />}
+      {q.isLoading && <p className="text-sm text-apptext-secondary">Loading figures…</p>}
+
       <div className="grid grid-cols-1 gap-3 min-[420px]:grid-cols-2 lg:grid-cols-4">
-        <KpiCard label="Net sales" icon={TrendingUp} value={takaCompact(s.revenue)} delta={cmp.change("revenue")} compareLabel={compareLabel(range)} />
-        <KpiCard label="Gross profit" icon={Scale} value={takaCompact(s.grossProfit)} hint={`${pct(s.margin)} margin`} delta={cmp.change("grossProfit")} />
-        <KpiCard label="Total expenses" icon={Wallet} value={takaCompact(s.totalExpenses)} delta={cmp.change("totalExpenses")} upIsGood={false} compareLabel={compareLabel(range)} />
+        <KpiCard label="Net sales" icon={TrendingUp} value={takaCompact(s.revenue)} delta={change("revenue")} compareLabel={compareLabel(range)} />
+        <KpiCard label="Gross profit" icon={Scale} value={takaCompact(s.grossProfit)} hint={`${pct(s.margin)} margin`} delta={change("grossProfit")} />
+        <KpiCard label="Total expenses" icon={Wallet} value={takaCompact(s.totalExpenses)} delta={change("totalExpenses")} upIsGood={false} compareLabel={compareLabel(range)} />
         <KpiCard
           label="Net profit"
           icon={s.netProfit < 0 ? TrendingDown : TrendingUp}
           value={<span className={s.netProfit < 0 ? "text-rose-700" : undefined}>{takaCompact(s.netProfit)}</span>}
           hint={`${pct(s.netMargin)} net margin`}
-          delta={cmp.change("netProfit")}
+          delta={change("netProfit")}
         />
       </div>
 
@@ -274,7 +298,7 @@ export default function ProfitLossPage() {
             Returns include partial and failed deliveries and customer RMAs.
             {periodNotes.length > 0 &&
               ` ${periodNotes.length} credit ${periodNotes.length === 1 ? "note" : "notes"} worth ${taka(periodNotes.reduce((n, c) => n + c.amount, 0))} issued in this period.`}{" "}
-            Figures are demo data.
+            Damage and expiry write-offs are not included yet.
           </p>
         </section>
 
@@ -292,7 +316,7 @@ export default function ProfitLossPage() {
               footer={(r) => `Gross margin ${pct(Number(r.margin ?? 0))}`}
             />
           </ChartCard>
-          <ChartCard className="pl-chart" title="Net profit by month" description="After operating expenses, salaries and write-offs">
+          <ChartCard className="pl-chart" title="Net profit by month" description="After approved expenses and salaries">
             <TimeSeriesChart
               data={months}
               series={[

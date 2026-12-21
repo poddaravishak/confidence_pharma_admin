@@ -14,13 +14,12 @@ import type {
   SupplierPayment,
   SupplierPaymentMethod,
 } from "@/lib/types";
-import { DEMO_TODAY } from "@/lib/db/inventory-data";
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
 const DAY_MS = 86_400_000;
 
-/** Today for the demo (stock, expiry and due dates all use the same clock). */
-export const PURCHASE_TODAY = DEMO_TODAY;
+/** Today's date (YYYY-MM-DD, this computer's time zone) for order, payment and due dates. */
+export const PURCHASE_TODAY = new Date().toLocaleDateString("en-CA");
 
 export function addDays(date: string, days: number): string {
   const d = new Date(`${date.slice(0, 10)}T00:00:00Z`);
@@ -77,6 +76,39 @@ export const PAYMENT_METHOD_META: Record<SupplierPaymentMethod, { label: string;
   BKASH: { label: "bKash", refLabel: "bKash TrxID", needsRef: true },
   NAGAD: { label: "Nagad", refLabel: "Nagad TrxID", needsRef: true },
 };
+
+/**
+ * What this supplier last charged for this medicine, per smallest unit (e.g.
+ * per Tablet), from the newest non-cancelled order. Any supplier can supply any
+ * medicine; each keeps its own price. null when never bought from them.
+ */
+export function lastSupplierBaseRate(orders: PurchaseOrder[], supplierId: string, itemId: string): number | null {
+  if (!supplierId) return null;
+  let best: { at: string; rate: number } | null = null;
+  for (const po of orders) {
+    if (po.supplierId !== supplierId || po.status === "CANCELLED") continue;
+    const at = po.orderDate + (po.createdAt ?? "");
+    for (const l of po.lines) {
+      if (l.itemId !== itemId || !(l.rate > 0)) continue;
+      if (!best || at > best.at) best = { at, rate: lineBaseCost(l) };
+    }
+  }
+  return best ? best.rate : null;
+}
+
+/** Medicines ever ordered from this supplier (newest first). */
+export function supplierItemIds(orders: PurchaseOrder[], supplierId: string): string[] {
+  if (!supplierId) return [];
+  const seen = new Map<string, string>();
+  for (const po of orders) {
+    if (po.supplierId !== supplierId || po.status === "CANCELLED") continue;
+    for (const l of po.lines) if ((seen.get(l.itemId) ?? "") < po.orderDate) seen.set(l.itemId, po.orderDate);
+  }
+  return [...seen.entries()].sort((a, b) => b[1].localeCompare(a[1])).map(([id]) => id);
+}
+
+/** The order number to show people (the server's PO number, not its internal id). */
+export const poLabel = (po: Pick<PurchaseOrder, "id" | "poNumber">) => po.poNumber || po.id;
 
 export const isOpen = (po: PurchaseOrder) => po.status === "ORDERED" || po.status === "PARTIALLY_RECEIVED";
 
@@ -167,6 +199,19 @@ export interface SupplierSummary {
   lastOrderDate: string | null;
 }
 
+/**
+ * The supplier's balance from before the orders loaded here. The server keeps
+ * `currentPayable` as the running balance (bills added on delivery, payments
+ * taken off), so the earlier part is that balance minus these orders' bills
+ * plus these payments.
+ */
+export function supplierOpening(supplier: Supplier, orders: PurchaseOrder[], payments: SupplierPayment[]): number {
+  let billed = 0;
+  for (const po of orders) if (po.supplierId === supplier.id) billed += po.lines.reduce((s, l) => s + lineReceivedValue(l), 0);
+  const paid = payments.filter((p) => p.supplierId === supplier.id).reduce((s, p) => s + p.amount, 0);
+  return round2(supplier.currentPayable - billed + paid);
+}
+
 export function supplierSummary(
   supplier: Supplier,
   orders: PurchaseOrder[],
@@ -185,7 +230,7 @@ export function supplierSummary(
     if (t.overdueDays > 0) overdue += t.due;
   }
   const paid = ownPayments.reduce((s, p) => s + p.amount, 0);
-  const opening = supplier.currentPayable;
+  const opening = supplierOpening(supplier, own, ownPayments);
   return {
     opening,
     billed: round2(billed),
@@ -246,7 +291,8 @@ export function supplierLedger(supplier: Supplier, orders: PurchaseOrder[], paym
   // Same day: bills before payments so the running balance reads naturally.
   rows.sort((a, b) => a.date.localeCompare(b.date) || (a.kind === "BILL" ? -1 : 1) - (b.kind === "BILL" ? -1 : 1));
 
-  let balance = supplier.currentPayable;
+  const opening = supplierOpening(supplier, orders, payments);
+  let balance = opening;
   const out: LedgerRow[] = [
     {
       key: "opening",
@@ -254,7 +300,7 @@ export function supplierLedger(supplier: Supplier, orders: PurchaseOrder[], paym
       kind: "OPENING",
       description: "Previous balance (before purchase orders)",
       reference: "—",
-      debit: supplier.currentPayable,
+      debit: opening,
       credit: 0,
       balance,
     },

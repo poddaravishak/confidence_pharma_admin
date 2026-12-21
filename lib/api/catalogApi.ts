@@ -156,6 +156,27 @@ export function apiProductToItem(p: ApiProduct): InventoryItem {
   };
 }
 
+const deriveSkuPrefix = (name: string) =>
+  name.replace(/[^a-zA-Z0-9]/g, "").slice(0, 3).toUpperCase() || "BRD";
+
+function mapBrand(raw: Record<string, unknown>): CatalogBrand {
+  const name = String(raw.name ?? "");
+  const skuPrefix = String(raw.skuPrefix ?? "").trim().toUpperCase() || deriveSkuPrefix(name);
+  return {
+    id: String(raw.id),
+    name,
+    slug: String(raw.slug ?? ""),
+    skuPrefix,
+    countryOfOrigin: String(raw.countryOfOrigin ?? "Bangladesh"),
+    headquarters: String(raw.headquarters ?? ""),
+    totalProductsCount: Number(raw.totalProductsCount ?? 0),
+    establishedYear: raw.establishedYear != null ? Number(raw.establishedYear) : undefined,
+    dgdaLicenseNo: raw.dgdaLicenseNo ? String(raw.dgdaLicenseNo) : undefined,
+    description: raw.description ? String(raw.description) : undefined,
+    isActive: Boolean(raw.isActive ?? true),
+  };
+}
+
 export const catalogApi = baseApi.injectEndpoints({
   overrideExisting: true,
   endpoints: (b) => ({
@@ -199,17 +220,20 @@ export const catalogApi = baseApi.injectEndpoints({
     /* Brands */
     brands: b.query<Paged<CatalogBrand>, ListArgs | void>({
       query: (args) => listQuery("/brands", args ?? undefined),
-      transformResponse: (r: ApiEnvelope<CatalogBrand[]>) => unwrapPage(r),
+      transformResponse: (r: ApiEnvelope<Array<Record<string, unknown>>>) => {
+        const page = unwrapPage(r);
+        return { ...page, items: page.items.map(mapBrand) };
+      },
       providesTags: (res) => pageTags("Brand", res),
     }),
     createBrand: b.mutation<CatalogBrand, Partial<CatalogBrand>>({
       query: (body) => ({ url: "/brands", method: "POST", body }),
-      transformResponse: (r: ApiEnvelope<CatalogBrand>) => unwrap(r),
+      transformResponse: (r: ApiEnvelope<Record<string, unknown>>) => mapBrand(unwrap(r)),
       invalidatesTags: [{ type: "Brand", id: "LIST" }],
     }),
     updateBrand: b.mutation<CatalogBrand, { id: string; body: Partial<CatalogBrand> }>({
       query: ({ id, body }) => ({ url: `/brands/${id}`, method: "PATCH", body }),
-      transformResponse: (r: ApiEnvelope<CatalogBrand>) => unwrap(r),
+      transformResponse: (r: ApiEnvelope<Record<string, unknown>>) => mapBrand(unwrap(r)),
       invalidatesTags: (_r, _e, { id }) => [{ type: "Brand", id }, { type: "Brand", id: "LIST" }],
     }),
     deleteBrand: b.mutation<void, string>({

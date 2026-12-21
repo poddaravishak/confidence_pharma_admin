@@ -37,6 +37,7 @@ import { cn, formatCurrency } from "@/lib/utils";
 import { Badge, Card, Field, PageHeader, Switch, btn, inputClass } from "@/components/ui";
 import { useInventory } from "@/components/inventory/InventoryProvider";
 import { useAppStore } from "@/lib/store/AppStore";
+import { uploadFiles } from "@/lib/api/upload";
 import { useCatalog } from "./CatalogProvider";
 import { ColdChainTag } from "@/components/inventory/shared";
 import { RxTag, ControlledTag } from "./shared";
@@ -1755,22 +1756,31 @@ function MediaSection({
   notify,
 }: SectionProps & { createdUrls: React.MutableRefObject<Set<string>>; notify: (m: string, t?: "success" | "warning") => void }) {
   const inputRef = useRef<HTMLInputElement>(null);
-  const room = MAX_IMAGES - draft.images.length;
+  const [uploading, setUploading] = useState(0);
+  // Latest images, so an upload that finishes later does not undo a remove or reorder.
+  const imagesRef = useRef(draft.images);
+  imagesRef.current = draft.images;
+  const room = MAX_IMAGES - draft.images.length - uploading;
 
-  const onFiles = (files: FileList | null) => {
+  const onFiles = async (files: FileList | null) => {
     if (!files?.length) return;
     const list = Array.from(files).filter((f) => f.type.startsWith("image/"));
     const tooBig = list.filter((f) => f.size > MAX_IMAGE_MB * 1024 * 1024);
-    const ok = list.filter((f) => f.size <= MAX_IMAGE_MB * 1024 * 1024).slice(0, room);
+    const ok = list.filter((f) => f.size <= MAX_IMAGE_MB * 1024 * 1024).slice(0, Math.max(room, 0));
+    if (inputRef.current) inputRef.current.value = "";
     if (tooBig.length) notify(`${tooBig.length} ${plural("image", tooBig.length)} over ${MAX_IMAGE_MB} MB skipped.`, "warning");
     if (list.length - tooBig.length > room) notify(`Only ${MAX_IMAGES} images are allowed per product.`, "warning");
-    const added = ok.map((f) => {
-      const url = URL.createObjectURL(f);
-      createdUrls.current.add(url);
-      return { key: newKey(), url, name: f.name };
-    });
-    set({ images: [...draft.images, ...added] });
-    if (inputRef.current) inputRef.current.value = "";
+    if (!ok.length) return;
+    setUploading((n) => n + ok.length);
+    try {
+      const uploaded = await uploadFiles("products", ok);
+      const added = uploaded.map((u, i) => ({ key: newKey(), url: u.fileUrl, name: ok[i]?.name ?? u.originalName }));
+      set({ images: [...imagesRef.current, ...added].slice(0, MAX_IMAGES) });
+    } catch (e) {
+      notify(`Image upload failed: ${e instanceof Error ? e.message : "please try again"}`, "warning");
+    } finally {
+      setUploading((n) => n - ok.length);
+    }
   };
   const move = (i: number, dir: -1 | 1) => {
     const next = [...draft.images];
@@ -1798,7 +1808,7 @@ function MediaSection({
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
         {draft.images.map((img, i) => (
           <figure key={img.key} className="group relative overflow-hidden rounded-lg border border-slate-200 bg-surface">
-            {/* eslint-disable-next-line @next/next/no-img-element -- local object URL preview */}
+            {/* eslint-disable-next-line @next/next/no-img-element -- uploaded image preview */}
             <img src={img.url} alt={img.name} className="aspect-square w-full object-cover" />
             {i === 0 && (
               <span className="absolute left-1.5 top-1.5 rounded bg-brand-primary px-1.5 py-0.5 text-[11px] font-medium text-white">Cover</span>
@@ -1833,6 +1843,12 @@ function MediaSection({
             </figcaption>
           </figure>
         ))}
+        {uploading > 0 && (
+          <div className="flex aspect-square flex-col items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-surface text-sm text-apptext-secondary" role="status">
+            <ImagePlus className="size-6 animate-pulse text-slate-400" aria-hidden />
+            <span>Uploading {uploading} {plural("image", uploading)}...</span>
+          </div>
+        )}
         {room > 0 && (
           <label
             className="flex aspect-square cursor-pointer flex-col items-center justify-center gap-1.5 rounded-lg border-2 border-dashed border-slate-300 text-center text-sm text-apptext-secondary transition hover:border-brand-blue hover:bg-brand-light/30 focus-within:border-brand-blue"
@@ -1845,13 +1861,13 @@ function MediaSection({
             <ImagePlus className="size-6 text-slate-400" aria-hidden />
             <span className="font-medium text-brand-primary">Add image</span>
             <span className="text-xs tabular-nums">
-              {draft.images.length} / {MAX_IMAGES}
+              {draft.images.length + uploading} / {MAX_IMAGES}
             </span>
             <input ref={inputRef} type="file" accept="image/*" multiple className="sr-only" onChange={(e) => onFiles(e.target.files)} />
           </label>
         )}
       </div>
-      <p className="text-xs text-apptext-secondary">Demo: images stay in this browser tab only.</p>
+      <p className="text-xs text-apptext-secondary">Images are uploaded and saved online as soon as you add them.</p>
     </FormSection>
   );
 }

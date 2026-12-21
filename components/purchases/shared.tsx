@@ -3,8 +3,8 @@
 import { FormSelect } from "@/components/ui/select";
 import React, { useMemo, useState } from "react";
 import { AlertTriangle, Clock, Wallet } from "lucide-react";
-import type { PurchaseOrder, SupplierPaymentMethod } from "@/lib/types";
-import { mockFinancialAccounts } from "@/lib/db/mock-data";
+import type { FinancialAccount, PurchaseOrder, SupplierPaymentMethod } from "@/lib/types";
+import { useWalletsQuery } from "@/lib/api/financeApi";
 import {
   PAYMENT_METHOD_META,
   PAYMENT_STATE_META,
@@ -12,6 +12,7 @@ import {
   PURCHASE_TODAY,
   PaymentState,
   PoTotals,
+  poLabel,
   poStatusLabel,
   poTotals,
   supplierSummary,
@@ -152,10 +153,22 @@ export function ReasonModal({
 
 const METHODS = Object.keys(PAYMENT_METHOD_META) as SupplierPaymentMethod[];
 
-const defaultAccountFor = (m: SupplierPaymentMethod) =>
-  mockFinancialAccounts.find((a) =>
+/** The real money accounts (cash, bank, bKash, Nagad) from the server. */
+export function useMoneyAccounts(): FinancialAccount[] {
+  const q = useWalletsQuery();
+  return q.data ?? [];
+}
+
+/** Name of a money account, or "—" when none was used. */
+export function AccountName({ id }: { id?: string }) {
+  const accounts = useMoneyAccounts();
+  return <>{(id && accounts.find((a) => a.id === id)?.accountName) || "—"}</>;
+}
+
+const defaultAccountFor = (accounts: FinancialAccount[], m: SupplierPaymentMethod) =>
+  accounts.find((a) =>
     m === "CASH" ? a.accountType === "CASH" : m === "BKASH" ? a.accountType === "MFS_BKASH" : m === "NAGAD" ? a.accountType === "MFS_NAGAD" : a.accountType === "BANK"
-  )?.id ?? mockFinancialAccounts[0]?.id;
+  )?.id ?? accounts[0]?.id ?? "";
 
 /**
  * Pay a supplier, either against one purchase order or "on account" (the
@@ -211,7 +224,12 @@ export function RecordPaymentModal({
   });
   const [date, setDate] = useState(PURCHASE_TODAY);
   const [method, setMethod] = useState<SupplierPaymentMethod>("BANK_TRANSFER");
-  const [accountId, setAccountId] = useState(defaultAccountFor("BANK_TRANSFER"));
+  const accounts = useMoneyAccounts();
+  const [accountId, setAccountId] = useState("");
+  // Pick the matching account once the list arrives from the server.
+  React.useEffect(() => {
+    if (!accountId && accounts.length) setAccountId(defaultAccountFor(accounts, method));
+  }, [accounts, accountId, method]);
   const [reference, setReference] = useState("");
   const [note, setNote] = useState("");
   const [touched, setTouched] = useState(false);
@@ -235,11 +253,11 @@ export function RecordPaymentModal({
       date,
       amount,
       method,
-      accountId,
+      accountId: accountId || undefined,
       reference,
       note,
     });
-    notify(`${id}: ${formatCurrency(amount)} paid to ${supplier!.name}${target ? ` for ${target}` : " on account"}.`);
+    notify(`${id}: ${formatCurrency(amount)} paid to ${supplier!.name}${target ? ` for ${poById[target] ? poLabel(poById[target]) : target}` : " on account"}.`);
     onSaved?.(id);
     onClose();
   };
@@ -300,7 +318,7 @@ export function RecordPaymentModal({
                 <option value="">On account (previous balance)</option>
                 {options.map(({ po, t }) => (
                   <option key={po.id} value={po.id}>
-                    {po.id} · {t.due > 0 ? `due ${formatCurrency(t.due)}` : t.billed > 0 ? "settled" : "not delivered yet (advance)"}
+                    {poLabel(po)} · {t.due > 0 ? `due ${formatCurrency(t.due)}` : t.billed > 0 ? "settled" : "not delivered yet (advance)"}
                   </option>
                 ))}
               </FormSelect>
@@ -335,7 +353,7 @@ export function RecordPaymentModal({
             error={touched ? errors.amount : undefined}
             hint={
               extra > 0 ? (
-                <span className="text-violet-700">{formatCurrency(extra)} more than the due — kept as advance on {target}.</span>
+                <span className="text-violet-700">{formatCurrency(extra)} more than the due — kept as advance on {selected ? poLabel(selected.po) : target}.</span>
               ) : suggested > 0 && amount !== suggested ? (
                 <button type="button" className="font-medium text-brand-blue hover:underline" onClick={() => setAmount(Math.round(suggested * 100) / 100)}>
                   Pay full {formatCurrency(suggested)}
@@ -380,7 +398,7 @@ export function RecordPaymentModal({
                   checked={method === m}
                   onChange={() => {
                     setMethod(m);
-                    setAccountId(defaultAccountFor(m));
+                    setAccountId(defaultAccountFor(accounts, m));
                   }}
                 />
                 {PAYMENT_METHOD_META[m].label}
@@ -393,9 +411,10 @@ export function RecordPaymentModal({
           <Field label="Paid from">
             {(id) => (
               <FormSelect id={id} value={accountId} onChange={(e) => setAccountId(e.target.value)} className={inputClass}>
-                {mockFinancialAccounts.map((a) => (
+                {accounts.length === 0 && <option value="">No money account yet (add one in Accounts)</option>}
+                {accounts.map((a) => (
                   <option key={a.id} value={a.id}>
-                    {a.accountName}
+                    {a.accountName} · {formatCurrency(a.currentBalance)}
                   </option>
                 ))}
               </FormSelect>

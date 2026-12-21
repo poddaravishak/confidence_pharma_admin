@@ -128,7 +128,7 @@ export function CsvImportModal({ onClose }: { onClose: () => void }) {
       const brand = brands.find((b) => b.name.toLowerCase() === v.brand.toLowerCase())!;
       const cat = categories.find((c) => c.nameEn.toLowerCase() === v.category.toLowerCase())!;
       const sub = cat.subcategories.find((s) => s.nameEn.toLowerCase() === (v.subcategory ?? "").toLowerCase());
-      const sku = generateSku(brand.skuPrefix, v.name, v.strength ?? "", taken);
+      const sku = generateSku(brand.skuPrefix ?? "", v.name, v.strength ?? "", taken);
       taken.add(sku);
       const cost = parseFloat(v.cost_price);
       const sell = parseFloat(v.selling_price);

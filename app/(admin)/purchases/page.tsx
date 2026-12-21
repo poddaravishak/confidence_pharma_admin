@@ -6,7 +6,7 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { AlertTriangle, CalendarClock, ClipboardList, History, PackageCheck, PackagePlus, Plus, Truck, Wallet } from "lucide-react";
 import { PurchaseOrder, PurchaseOrderStatus } from "@/lib/types";
-import { PURCHASE_TODAY, isOpen, poTotals } from "@/lib/purchases";
+import { PURCHASE_TODAY, isOpen, poLabel, poTotals } from "@/lib/purchases";
 import { formatDay } from "@/lib/inventory";
 import { cn, formatCurrency } from "@/lib/utils";
 import { Card, EmptyState, FilterPills, PageHeader, SearchInput, StatCard, btn, inputClass } from "@/components/ui";
@@ -203,7 +203,7 @@ function PurchaseOrdersView() {
                     <div className="min-w-0">
                       <p className="truncate font-semibold text-apptext-primary">{supplierById[po.supplierId]?.name ?? "No supplier"}</p>
                       <Link href={`/purchases/${po.id}`} className="font-mono text-xs text-brand-primary hover:underline">
-                        {po.id}
+                        {poLabel(po)}
                       </Link>
                     </div>
                     <PoStatusBadge po={po} />
@@ -302,7 +302,7 @@ function PurchaseOrdersView() {
                   >
                     <td className="px-4 py-3">
                       <Link href={`/purchases/${po.id}`} className="font-mono text-sm font-semibold text-brand-primary hover:underline" onClick={(e) => e.stopPropagation()}>
-                        {po.id}
+                        {poLabel(po)}
                       </Link>
                       <p className="text-xs text-apptext-secondary">
                         {po.lines.length} {po.lines.length === 1 ? "item" : "items"}

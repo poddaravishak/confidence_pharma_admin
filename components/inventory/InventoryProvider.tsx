@@ -1,5 +1,6 @@
 "use client";
 
+import { apiErrorMessage } from "@/lib/api/types";
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { CheckCircle2, AlertTriangle, X } from "lucide-react";
 import {
@@ -31,7 +32,14 @@ import {
 import { ItemStock, computeItemStock, movementTypeForReason } from "@/lib/inventory";
 import { withCatalogDefaults } from "@/lib/db/catalog-data";
 import { useAppSelector } from "@/lib/redux/hooks";
-import { apiProductToItem, useCreateProductMutation, useProductsQuery, useUpdateProductMutation } from "@/lib/api/catalogApi";
+import {
+  apiProductToItem,
+  useBrandsQuery,
+  useCategoriesQuery,
+  useCreateProductMutation,
+  useProductsQuery,
+  useUpdateProductMutation,
+} from "@/lib/api/catalogApi";
 import {
   useAdjustmentsQuery,
   useApproveAdjustmentMutation,
@@ -89,6 +97,11 @@ export interface ReceiveStockInput {
   supplierId?: string;
   note?: string;
   lines: ReceiveLineInput[];
+  /**
+   * Only update this screen. Set when the stock is saved on the server another
+   * way (receiving a purchase order), so the server doesn't add it twice.
+   */
+  localOnly?: boolean;
 }
 
 export interface ReceiveStockResult {
@@ -170,7 +183,8 @@ interface InventoryContextValue {
   receiveStock: (input: ReceiveStockInput) => ReceiveStockResult | null;
 
   /** Catalog → inventory: register a new product, optionally with an opening-stock batch. */
-  addItem: (item: InventoryItem, opening?: OpeningStockInput) => void;
+  /** Adds the medicine and saves it on the server. Resolves to the saved copy (server id), or null if saving failed. */
+  addItem: (item: InventoryItem, opening?: OpeningStockInput) => Promise<InventoryItem | null>;
   updateItem: (id: string, patch: Partial<InventoryItem>) => void;
   /** FEFO allocation from sellable batches (pure, does not change stock). */
   /**
@@ -221,6 +235,9 @@ export function InventoryProvider({ children }: { children: React.ReactNode }) {
   const hasToken = useAppSelector((s) => Boolean(s.auth.accessToken));
 
   const prodQuery = useProductsQuery(undefined, { skip: !hasToken });
+  // Names → ids, so a new medicine is saved under the brand and category picked in the form.
+  const catQuery = useCategoriesQuery(undefined, { skip: !hasToken });
+  const brandQuery = useBrandsQuery(undefined, { skip: !hasToken });
   const whQuery = useWarehousesQuery(undefined, { skip: !hasToken });
   const supQuery = useSuppliersQuery(undefined, { skip: !hasToken });
   const batchQuery = useBatchesQuery(undefined, { skip: !hasToken });
@@ -258,30 +275,31 @@ export function InventoryProvider({ children }: { children: React.ReactNode }) {
   const [warehouseFilter, setWarehouseFilter] = useState<WarehouseFilter>("ALL");
   const [toasts, setToasts] = useState<Toast[]>([]);
 
+  const [resyncTick, setResyncTick] = useState(0);
   useEffect(() => {
     if (prodQuery.data?.items) setItems(prodQuery.data.items.map(apiProductToItem).map(withCatalogDefaults));
-  }, [prodQuery.data]);
+  }, [prodQuery.data, resyncTick]);
   useEffect(() => {
     if (whQuery.data) setWarehouses(whQuery.data);
-  }, [whQuery.data]);
+  }, [whQuery.data, resyncTick]);
   useEffect(() => {
     if (supQuery.data?.items) setSuppliers(supQuery.data.items);
-  }, [supQuery.data]);
+  }, [supQuery.data, resyncTick]);
   useEffect(() => {
     if (batchQuery.data?.items) setBatches(batchQuery.data.items);
-  }, [batchQuery.data]);
+  }, [batchQuery.data, resyncTick]);
   useEffect(() => {
     if (moveQuery.data?.items) setMovements(moveQuery.data.items);
-  }, [moveQuery.data]);
+  }, [moveQuery.data, resyncTick]);
   useEffect(() => {
     if (adjQuery.data?.items) setAdjustments(adjQuery.data.items);
-  }, [adjQuery.data]);
+  }, [adjQuery.data, resyncTick]);
   useEffect(() => {
     if (countQuery.data?.items) setCounts(countQuery.data.items);
-  }, [countQuery.data]);
+  }, [countQuery.data, resyncTick]);
   useEffect(() => {
     if (trfQuery.data?.items) setTransfers(trfQuery.data.items);
-  }, [trfQuery.data]);
+  }, [trfQuery.data, resyncTick]);
 
   const seq = useRef(100);
   const actorRef = useRef<string>(CURRENT_USER);
@@ -313,6 +331,32 @@ export function InventoryProvider({ children }: { children: React.ReactNode }) {
     setToasts((t) => [...t.slice(-2), { id, message, tone }]);
     setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), 4000);
   }, []);
+
+  /**
+   * When the server refuses a change, the screen must not keep showing it as if it was saved:
+   * put every list back to the last server copy and ask the server again.
+   */
+  const serverQueries = [prodQuery, whQuery, supQuery, batchQuery, moveQuery, adjQuery, countQuery, trfQuery];
+  const serverRef = useRef(serverQueries);
+  serverRef.current = serverQueries;
+  const resync = useCallback(() => {
+    setResyncTick((t) => t + 1);
+    for (const q of serverRef.current) {
+      try {
+        void q.refetch();
+      } catch {
+        /* query not started (signed out) */
+      }
+    }
+  }, []);
+  /** Error handler for a server call: says what was not saved and why, then shows the saved data again. */
+  const failed = useCallback(
+    (what: string) => (err: unknown) => {
+      notify(`${what} was NOT saved: ${apiErrorMessage(err, "the server did not answer")}. The screen now shows the saved data again.`, "warning");
+      resync();
+    },
+    [notify, resync]
+  );
 
   /* ---------- low-level helpers ---------- */
 
@@ -370,7 +414,7 @@ export function InventoryProvider({ children }: { children: React.ReactNode }) {
     setAdjustments((prev) => [adj, ...prev]);
     if (!needsApproval) applyAdjustment(adj, batch.unitCost);
     if (hasToken && isUuid(batchId)) {
-      void createAdjMut({ batchId, reason, note, delta }).unwrap().catch(() => notify("Adjustment sync failed on server.", "warning"));
+      void createAdjMut({ batchId, reason, note, delta }).unwrap().catch(failed("Stock adjustment"));
     }
     return adj;
   };
@@ -385,7 +429,7 @@ export function InventoryProvider({ children }: { children: React.ReactNode }) {
     applyAdjustment(adj, batch?.unitCost ?? 0);
     notify(`${adj.id} approved and stock updated.`);
     if (hasToken && isUuid(id)) {
-      void approveAdjMut(id).unwrap().catch(() => notify("Failed to approve adjustment on server.", "warning"));
+      void approveAdjMut(id).unwrap().catch(failed("Adjustment approval"));
     }
   };
 
@@ -395,7 +439,7 @@ export function InventoryProvider({ children }: { children: React.ReactNode }) {
     );
     notify(`${id} rejected. Stock was not changed.`, "warning");
     if (hasToken && isUuid(id)) {
-      void rejectAdjMut(id).unwrap().catch(() => notify("Failed to reject adjustment on server.", "warning"));
+      void rejectAdjMut(id).unwrap().catch(failed("Adjustment rejection"));
     }
   };
 
@@ -406,7 +450,7 @@ export function InventoryProvider({ children }: { children: React.ReactNode }) {
       prev.map((b) => (b.id === batchId ? { ...b, hold, holdReason: hold === "NONE" ? undefined : reason } : b))
     );
     if (hasToken && isUuid(batchId)) {
-      void setHoldMut({ id: batchId, hold, reason }).unwrap().catch(() => notify("Failed to update batch hold on server.", "warning"));
+      void setHoldMut({ id: batchId, hold, reason }).unwrap().catch(failed("Batch hold"));
     }
   };
 
@@ -426,7 +470,7 @@ export function InventoryProvider({ children }: { children: React.ReactNode }) {
       note,
     });
     if (hasToken && isUuid(batchId)) {
-      void supReturnMut({ id: batchId, quantity: qty, note }).unwrap().catch(() => notify("Failed to record supplier return on server.", "warning"));
+      void supReturnMut({ id: batchId, quantity: qty, note }).unwrap().catch(failed("Return to supplier"));
     }
   };
 
@@ -447,7 +491,7 @@ export function InventoryProvider({ children }: { children: React.ReactNode }) {
       ...prev,
     ]);
     if (hasToken && isUuid(warehouseId)) {
-      void createCountMut({ title, warehouseId }).unwrap().catch(() => notify("Failed to create stock count on server.", "warning"));
+      void createCountMut({ title, warehouseId }).unwrap().catch(failed("New stock count"));
     }
     return id;
   };
@@ -461,7 +505,7 @@ export function InventoryProvider({ children }: { children: React.ReactNode }) {
       )
     );
     if (hasToken && isUuid(countId) && isUuid(batchId)) {
-      void saveCountLinesMut({ id: countId, lines: [{ batchId, countedQuantity: value }] }).unwrap().catch(() => undefined);
+      void saveCountLinesMut({ id: countId, lines: [{ batchId, countedQuantity: value }] }).unwrap().catch(failed("Counted quantity"));
     }
   };
 
@@ -483,7 +527,7 @@ export function InventoryProvider({ children }: { children: React.ReactNode }) {
     }
     setCounts((prev) => prev.map((c) => (c.id === countId ? { ...c, status: "COMPLETED", completedAt: nowIso() } : c)));
     if (hasToken && isUuid(countId)) {
-      void completeCountMut(countId).unwrap().catch(() => notify("Failed to complete stock count on server.", "warning"));
+      void completeCountMut(countId).unwrap().catch(failed("Stock count result"));
     }
     return { posted, pending };
   };
@@ -497,7 +541,7 @@ export function InventoryProvider({ children }: { children: React.ReactNode }) {
       ...prev,
     ]);
     if (hasToken && isUuid(fromWarehouseId) && isUuid(toWarehouseId)) {
-      void createTransferMut({ fromWarehouseId, toWarehouseId, lines, note }).unwrap().catch(() => notify("Failed to create transfer on server.", "warning"));
+      void createTransferMut({ fromWarehouseId, toWarehouseId, lines, note }).unwrap().catch(failed("Stock transfer"));
     }
     return id;
   };
@@ -526,7 +570,7 @@ export function InventoryProvider({ children }: { children: React.ReactNode }) {
     setTransfers((prev) => prev.map((x) => (x.id === id ? { ...x, status: "IN_TRANSIT", dispatchedAt: nowIso() } : x)));
     notify(`${t.id} dispatched. Stock removed from ${warehouseById[t.fromWarehouseId]?.name ?? "source"}.`);
     if (hasToken && isUuid(id)) {
-      void dispatchTransferMut(id).unwrap().catch(() => notify("Failed to dispatch transfer on server.", "warning"));
+      void dispatchTransferMut(id).unwrap().catch(failed("Transfer dispatch"));
     }
   };
 
@@ -584,7 +628,7 @@ export function InventoryProvider({ children }: { children: React.ReactNode }) {
     setTransfers((prev) => prev.map((x) => (x.id === id ? { ...x, status: "RECEIVED", receivedAt: nowIso() } : x)));
     notify(`${t.id} received at ${warehouseById[t.toWarehouseId]?.name ?? "destination"}.`);
     if (hasToken && isUuid(id)) {
-      void receiveTransferMut(id).unwrap().catch(() => notify("Failed to receive transfer on server.", "warning"));
+      void receiveTransferMut(id).unwrap().catch(failed("Transfer receipt"));
     }
   };
 
@@ -592,7 +636,7 @@ export function InventoryProvider({ children }: { children: React.ReactNode }) {
     setTransfers((prev) => prev.map((x) => (x.id === id && x.status === "REQUESTED" ? { ...x, status: "CANCELLED" } : x)));
     notify(`${id} cancelled.`, "warning");
     if (hasToken && isUuid(id)) {
-      void cancelTransferMut(id).unwrap().catch(() => notify("Failed to cancel transfer on server.", "warning"));
+      void cancelTransferMut(id).unwrap().catch(failed("Transfer cancel"));
     }
   };
 
@@ -609,13 +653,13 @@ export function InventoryProvider({ children }: { children: React.ReactNode }) {
         creditDays: supplier.creditDays ?? 30,
       })
         .unwrap()
-        .catch(() => notify("Failed to save supplier on server.", "warning"));
+        .catch(failed("Supplier"));
     }
   };
 
   /* ---------- goods receipt ---------- */
 
-  const receiveStock: InventoryContextValue["receiveStock"] = ({ warehouseId, reference, note, lines }) => {
+  const receiveStock: InventoryContextValue["receiveStock"] = ({ warehouseId, reference, note, lines, localOnly }) => {
     // Callers validate; a bad line here is a programming error, so refuse the whole receipt.
     const valid = lines;
     if (valid.length === 0 || valid.some((l) => !itemById[l.itemId] || l.quantity <= 0 || !l.batchNumber.trim() || !l.expiryDate))
@@ -697,7 +741,7 @@ export function InventoryProvider({ children }: { children: React.ReactNode }) {
     ]);
     moves.forEach((mv) => logMovement(mv));
 
-    if (hasToken && isUuid(warehouseId) && valid.every((l) => isUuid(l.itemId))) {
+    if (!localOnly && hasToken && isUuid(warehouseId) && valid.every((l) => isUuid(l.itemId))) {
       void receiveStockMut({
         warehouseId,
         reference: ref,
@@ -713,7 +757,7 @@ export function InventoryProvider({ children }: { children: React.ReactNode }) {
         })),
       })
         .unwrap()
-        .catch(() => notify("Stock received locally but server sync failed.", "warning"));
+        .catch(failed("Received stock"));
     }
 
     return {
@@ -728,7 +772,7 @@ export function InventoryProvider({ children }: { children: React.ReactNode }) {
 
   /* ---------- catalog & order integration ---------- */
 
-  const addItem: InventoryContextValue["addItem"] = (item, opening) => {
+  const addItem: InventoryContextValue["addItem"] = async (item, opening) => {
     setItems((prev) => [item, ...prev]);
     if (opening && opening.quantity > 0) {
       const id = next("bt-");
@@ -762,7 +806,14 @@ export function InventoryProvider({ children }: { children: React.ReactNode }) {
       });
     }
     if (hasToken) {
-      void createProductMut({
+      const same = (a?: string, b?: string) => !!a && !!b && a.trim().toLowerCase() === b.trim().toLowerCase();
+      const category = catQuery.data?.items.find((c) => same(c.nameEn, item.category) || same(c.slug, item.category));
+      const subcategory = category?.subcategories?.find((sc) => same(sc.nameEn, item.subcategory));
+      const brand = brandQuery.data?.items.find((b) => same(b.name, item.brand));
+      return createProductMut({
+        categoryId: category?.id,
+        subcategoryId: subcategory?.id,
+        brandId: brand?.id,
         sku: item.sku,
         nameEn: item.name,
         nameBn: item.nameBn,
@@ -792,11 +843,23 @@ export function InventoryProvider({ children }: { children: React.ReactNode }) {
         description: item.description,
         status: item.status ?? "ACTIVE",
         isActive: item.isActive,
+        defaultSupplierId: item.supplierId && isUuid(item.supplierId) ? item.supplierId : undefined,
         openingStock: opening && isUuid(opening.warehouseId) ? opening : undefined,
       })
         .unwrap()
-        .catch(() => undefined);
+        .then((created) => {
+          // Swap the temporary copy for the saved one so orders use the real id.
+          const saved = withCatalogDefaults(apiProductToItem(created));
+          setItems((prev) => prev.map((i) => (i.id === item.id ? saved : i)));
+          return saved;
+        })
+        .catch(() => {
+          notify(`${item.name} could not be saved on the server. Check the details and try again.`, "warning");
+          setItems((prev) => prev.filter((i) => i.id !== item.id));
+          return null;
+        });
     }
+    return item;
   };
 
   const updateItem: InventoryContextValue["updateItem"] = (id, patch) => {
@@ -820,7 +883,7 @@ export function InventoryProvider({ children }: { children: React.ReactNode }) {
         },
       })
         .unwrap()
-        .catch(() => notify("Failed to update product on server.", "warning"));
+        .catch(failed("Medicine change"));
     }
   };
 

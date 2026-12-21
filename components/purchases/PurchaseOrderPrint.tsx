@@ -4,7 +4,7 @@ import React from "react";
 import { createPortal } from "react-dom";
 import { Printer } from "lucide-react";
 import type { PurchaseOrder } from "@/lib/types";
-import { lineAmount, poTotals } from "@/lib/purchases";
+import { lineAmount, poLabel, poTotals } from "@/lib/purchases";
 import { formatBase, formatDay } from "@/lib/inventory";
 import { qtyText } from "@/lib/units";
 import { formatCurrency } from "@/lib/utils";
@@ -38,7 +38,7 @@ function PurchaseOrderDocument({ po }: { po: PurchaseOrder }) {
         </div>
         <div className="text-right">
           <p className="text-lg font-bold uppercase tracking-wide text-slate-900">Purchase order</p>
-          <p className="font-mono text-sm font-semibold text-brand-primary">{po.id}</p>
+          <p className="font-mono text-sm font-semibold text-brand-primary">{poLabel(po)}</p>
           <p className="mt-1 text-xs text-slate-600">Date: {formatDay(po.orderDate)}</p>
           <p className="text-xs text-slate-600">Deliver by: {formatDay(po.expectedDate)}</p>
           {po.supplierRef && <p className="text-xs text-slate-600">Your ref: {po.supplierRef}</p>}
@@ -116,7 +116,7 @@ function PurchaseOrderDocument({ po }: { po: PurchaseOrder }) {
       )}
 
       <ul className="mt-4 list-disc space-y-0.5 pl-5 text-[11px] text-slate-600">
-        <li>Please quote {po.id} on your invoice and delivery challan.</li>
+        <li>Please quote {poLabel(po)} on your invoice and delivery challan.</li>
         <li>Each carton must show batch number, manufacturing and expiry date. Minimum 12 months shelf life on delivery.</li>
         <li>Cold-chain items must arrive at 2–8°C with a temperature log.</li>
       </ul>
@@ -133,7 +133,7 @@ export function PurchaseOrderPrintModal({ po, onClose }: { po: PurchaseOrder; on
   return (
     <>
       <Modal
-        title={`Purchase order ${po.id}`}
+        title={`Purchase order ${poLabel(po)}`}
         subtitle="Print it or save as PDF to send to the supplier."
         size="xl"
         onClose={onClose}

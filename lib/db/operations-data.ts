@@ -28,7 +28,8 @@ import { inventoryItems, stockBatches } from "@/lib/db/inventory-data";
 import { withCatalogDefaults } from "@/lib/db/catalog-data";
 import { buildOrderLine, netPackPrice, orderTotals, ORDER_STATUS_META, RETURN_REASON_META } from "@/lib/orders";
 
-export const OPS_TODAY = "2026-11-05";
+/** Today in Dhaka (YYYY-MM-DD): dues aging, "collected today" and delivery lists use the real date. */
+export const OPS_TODAY = new Date(Date.now() + 6 * 3600000).toISOString().slice(0, 10);
 
 /* ------------------------------------------------------------------ */
 /* Riders                                                              */

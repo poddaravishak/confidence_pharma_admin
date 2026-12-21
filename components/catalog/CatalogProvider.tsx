@@ -1,6 +1,7 @@
 "use client";
 
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
+import { apiErrorMessage } from "@/lib/api/types";
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { Category, InventoryItem, Subcategory } from "@/lib/types";
 import {
   CatalogBrand,
@@ -144,18 +145,19 @@ export function CatalogProvider({ children }: { children: React.ReactNode }) {
   const [packBarcodes, setPackBarcodeState] = useState<Record<string, Record<string, string>>>({});
   const [priceHistory, setPriceHistory] = useState<Record<string, PriceChange[]>>({});
 
+  const [resyncTick, setResyncTick] = useState(0);
   useEffect(() => {
     if (catQuery.data?.items) setCategories(catQuery.data.items);
-  }, [catQuery.data]);
+  }, [catQuery.data, resyncTick]);
   useEffect(() => {
     if (brandQuery.data?.items) setBrands(brandQuery.data.items);
-  }, [brandQuery.data]);
+  }, [brandQuery.data, resyncTick]);
   useEffect(() => {
     if (unitQuery.data?.items) setUnits(unitQuery.data.items);
-  }, [unitQuery.data]);
+  }, [unitQuery.data, resyncTick]);
   useEffect(() => {
     if (dosageQuery.data?.items) setDosageForms(dosageQuery.data.items);
-  }, [dosageQuery.data]);
+  }, [dosageQuery.data, resyncTick]);
 
   const products = useMemo(() => items.map(withCatalogDefaults), [items]);
   const productById = useMemo(() => Object.fromEntries(products.map((p) => [p.id, p])), [products]);
@@ -196,6 +198,32 @@ export function CatalogProvider({ children }: { children: React.ReactNode }) {
   const isUuid = (id: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id);
   const warnApi = (msg: string) => notify(msg, "warning");
 
+  /**
+   * When the server refuses a change, the screen must not keep showing it as if it was saved:
+   * put every list back to the last server copy and ask the server again.
+   */
+  const serverQueries = [catQuery, brandQuery, unitQuery, dosageQuery];
+  const serverRef = useRef(serverQueries);
+  serverRef.current = serverQueries;
+  const resync = useCallback(() => {
+    setResyncTick((t) => t + 1);
+    for (const q of serverRef.current) {
+      try {
+        void q.refetch();
+      } catch {
+        /* query not started (signed out) */
+      }
+    }
+  }, []);
+  /** Error handler for a server call: says what was not saved and why, then shows the saved data again. */
+  const failed = useCallback(
+    (what: string) => (err: unknown) => {
+      notify(`${what} was NOT saved: ${apiErrorMessage(err, "the server did not answer")}. The screen now shows the saved data again.`, "warning");
+      resync();
+    },
+    [notify, resync]
+  );
+
   const value: CatalogContextValue = {
     products,
     productById,
@@ -211,19 +239,19 @@ export function CatalogProvider({ children }: { children: React.ReactNode }) {
       if (!hasToken) return;
       const body = { nameEn: c.nameEn, nameBn: c.nameBn, slug: c.slug, displayOrder: c.displayOrder, isActive: c.isActive };
       const req = exists && isUuid(c.id) ? updateCategory({ id: c.id, body }) : createCategory(body);
-      void req.unwrap().catch(() => warnApi(`Failed to save category "${c.nameEn}" on server.`));
+      void req.unwrap().catch(failed(`Category "${c.nameEn}"`));
     },
     toggleCategory: (id) => {
       const cur = categories.find((c) => c.id === id);
       setCategories((prev) => toggle(prev, id));
       if (hasToken && cur && isUuid(id)) {
-        void updateCategory({ id, body: { isActive: !cur.isActive } }).unwrap().catch(() => warnApi("Failed to update category status."));
+        void updateCategory({ id, body: { isActive: !cur.isActive } }).unwrap().catch(failed("Category status"));
       }
     },
     deleteCategory: (id) => {
       setCategories((prev) => prev.filter((c) => c.id !== id));
       if (hasToken && isUuid(id)) {
-        void deleteCategoryMut(id).unwrap().catch(() => warnApi("Failed to delete category on server."));
+        void deleteCategoryMut(id).unwrap().catch(failed("Deleting the category"));
       }
     },
     saveSubcategory: (categoryId, s) => {
@@ -233,19 +261,19 @@ export function CatalogProvider({ children }: { children: React.ReactNode }) {
       if (!hasToken || !isUuid(categoryId)) return;
       const body = { categoryId, nameEn: s.nameEn, nameBn: s.nameBn, slug: s.slug, isActive: s.isActive };
       const req = exists && isUuid(s.id) ? updateSubcategory({ id: s.id, body }) : createSubcategory(body);
-      void req.unwrap().catch(() => warnApi(`Failed to save subcategory "${s.nameEn}".`));
+      void req.unwrap().catch(failed(`Subcategory "${s.nameEn}"`));
     },
     toggleSubcategory: (categoryId, subId) => {
       const sub = categories.find((c) => c.id === categoryId)?.subcategories.find((s) => s.id === subId);
       mapCategory(categoryId, (c) => ({ ...c, subcategories: toggle(c.subcategories, subId) }));
       if (hasToken && sub && isUuid(subId)) {
-        void updateSubcategory({ id: subId, body: { isActive: !sub.isActive } }).unwrap().catch(() => warnApi("Failed to update subcategory."));
+        void updateSubcategory({ id: subId, body: { isActive: !sub.isActive } }).unwrap().catch(failed("Subcategory status"));
       }
     },
     deleteSubcategory: (categoryId, subId) => {
       mapCategory(categoryId, (c) => ({ ...c, subcategories: c.subcategories.filter((s) => s.id !== subId) }));
       if (hasToken && isUuid(subId)) {
-        void deleteSubcategoryMut(subId).unwrap().catch(() => warnApi("Failed to delete subcategory."));
+        void deleteSubcategoryMut(subId).unwrap().catch(failed("Deleting the subcategory"));
       }
     },
 
@@ -264,19 +292,19 @@ export function CatalogProvider({ children }: { children: React.ReactNode }) {
         isActive: b.isActive,
       };
       const req = exists && isUuid(b.id) ? updateBrand({ id: b.id, body }) : createBrand(body);
-      void req.unwrap().catch(() => warnApi(`Failed to save brand "${b.name}" on server.`));
+      void req.unwrap().catch(failed(`Brand "${b.name}"`));
     },
     toggleBrand: (id) => {
       const cur = brands.find((b) => b.id === id);
       setBrands((prev) => toggle(prev, id));
       if (hasToken && cur && isUuid(id)) {
-        void updateBrand({ id, body: { isActive: !cur.isActive } }).unwrap().catch(() => warnApi("Failed to update brand status."));
+        void updateBrand({ id, body: { isActive: !cur.isActive } }).unwrap().catch(failed("Brand status"));
       }
     },
     deleteBrand: (id) => {
       setBrands((prev) => prev.filter((b) => b.id !== id));
       if (hasToken && isUuid(id)) {
-        void deleteBrandMut(id).unwrap().catch(() => warnApi("Failed to delete brand on server."));
+        void deleteBrandMut(id).unwrap().catch(failed("Deleting the brand"));
       }
     },
 
@@ -286,19 +314,19 @@ export function CatalogProvider({ children }: { children: React.ReactNode }) {
       if (!hasToken) return;
       const body = { nameEn: u.name, nameBn: u.nameBn, shortName: u.abbreviation, kind: u.kind, isActive: u.isActive };
       const req = exists && isUuid(u.id) ? updateUnit({ id: u.id, body }) : createUnit(body);
-      void req.unwrap().catch(() => warnApi(`Failed to save unit "${u.name}".`));
+      void req.unwrap().catch(failed(`Unit "${u.name}"`));
     },
     toggleUnit: (id) => {
       const cur = units.find((u) => u.id === id);
       setUnits((prev) => toggle(prev, id));
       if (hasToken && cur && isUuid(id)) {
-        void updateUnit({ id, body: { isActive: !cur.isActive } }).unwrap().catch(() => warnApi("Failed to update unit status."));
+        void updateUnit({ id, body: { isActive: !cur.isActive } }).unwrap().catch(failed("Unit status"));
       }
     },
     deleteUnit: (id) => {
       setUnits((prev) => prev.filter((u) => u.id !== id));
       if (hasToken && isUuid(id)) {
-        void deleteUnitMut(id).unwrap().catch(() => warnApi("Failed to delete unit."));
+        void deleteUnitMut(id).unwrap().catch(failed("Deleting the unit"));
       }
     },
 
@@ -308,19 +336,19 @@ export function CatalogProvider({ children }: { children: React.ReactNode }) {
       if (!hasToken) return;
       const body = { nameEn: d.name, nameBn: d.nameBn, defaultBaseUnit: d.defaultBaseUnit, isActive: d.isActive };
       const req = exists && isUuid(d.id) ? updateDosageForm({ id: d.id, body }) : createDosageForm(body);
-      void req.unwrap().catch(() => warnApi(`Failed to save dosage form "${d.name}".`));
+      void req.unwrap().catch(failed(`Dosage form "${d.name}"`));
     },
     toggleDosageForm: (id) => {
       const cur = dosageForms.find((d) => d.id === id);
       setDosageForms((prev) => toggle(prev, id));
       if (hasToken && cur && isUuid(id)) {
-        void updateDosageForm({ id, body: { isActive: !cur.isActive } }).unwrap().catch(() => warnApi("Failed to update dosage form."));
+        void updateDosageForm({ id, body: { isActive: !cur.isActive } }).unwrap().catch(failed("Dosage form status"));
       }
     },
     deleteDosageForm: (id) => {
       setDosageForms((prev) => prev.filter((d) => d.id !== id));
       if (hasToken && isUuid(id)) {
-        void deleteDosageFormMut(id).unwrap().catch(() => warnApi("Failed to delete dosage form."));
+        void deleteDosageFormMut(id).unwrap().catch(failed("Deleting the dosage form"));
       }
     },
 

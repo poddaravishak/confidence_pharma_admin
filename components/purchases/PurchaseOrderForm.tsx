@@ -1,12 +1,12 @@
 "use client";
 
 import { FormSelect } from "@/components/ui/select";
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { AlertTriangle, Plus, Send, Trash2, Save } from "lucide-react";
 import type { PurchaseOrder } from "@/lib/types";
-import { PURCHASE_TODAY, addDays, daysBetween } from "@/lib/purchases";
+import { PURCHASE_TODAY, addDays, daysBetween, lastSupplierBaseRate, supplierItemIds } from "@/lib/purchases";
 import { formatBase } from "@/lib/inventory";
 import { defaultPurchaseLevel, findLevel, unitLevels } from "@/lib/units";
 import { cn, formatCurrency } from "@/lib/utils";
@@ -35,10 +35,16 @@ const newKey = () => `r-${++rowSeq}`;
 export function PurchaseOrderForm({ existing, initialSupplierId }: { existing?: PurchaseOrder; initialSupplierId?: string }) {
   const router = useRouter();
   const { items, itemById, suppliers, supplierById, warehouses, stockByItem, notify } = useInventory();
-  const { createPurchaseOrder, updatePurchaseOrder, placeOrder } = usePurchases();
+  const { createPurchaseOrder, updatePurchaseOrder, placeOrder, purchaseOrders } = usePurchases();
 
+  const primaryWarehouseId = (warehouses.find((w) => w.isPrimary) ?? warehouses[0])?.id ?? "";
   const [supplierId, setSupplierId] = useState(existing?.supplierId ?? initialSupplierId ?? "");
-  const [warehouseId, setWarehouseId] = useState(existing?.warehouseId ?? (warehouses.find((w) => w.isPrimary) ?? warehouses[0]).id);
+  const [warehouseId, setWarehouseId] = useState(existing?.warehouseId ?? primaryWarehouseId);
+  useEffect(() => {
+    if (!existing?.warehouseId && (!warehouseId || !warehouses.some((w) => w.id === warehouseId)) && primaryWarehouseId) {
+      setWarehouseId(primaryWarehouseId);
+    }
+  }, [existing?.warehouseId, warehouses, warehouseId, primaryWarehouseId]);
   const [orderDate, setOrderDate] = useState(existing?.orderDate ?? PURCHASE_TODAY);
   const [expectedDate, setExpectedDate] = useState(existing?.expectedDate ?? addDays(PURCHASE_TODAY, 3));
   const [terms, setTerms] = useState(existing?.paymentTermsDays ?? (initialSupplierId ? supplierById[initialSupplierId]?.creditDays : undefined) ?? 30);
@@ -56,13 +62,19 @@ export function PurchaseOrderForm({ existing, initialSupplierId }: { existing?: 
       : [{ key: newKey(), itemId: "", levelId: "base", quantity: 0, rate: 0 }]
   );
 
+  const supplierRate = (itemId: string, factor: number) => {
+    const base = lastSupplierBaseRate(purchaseOrders, supplierId, itemId);
+    return base === null ? null : Math.round(base * factor * 100) / 100;
+  };
+
   const setRow = (key: string, patch: Partial<Row>) => setRows((prev) => prev.map((r) => (r.key === key ? { ...r, ...patch } : r)));
 
   const pickItem = (key: string, itemId: string) => {
     const item = itemById[itemId];
     if (!item) return setRow(key, { itemId: "", levelId: "base", rate: 0 });
     const level = defaultPurchaseLevel(item);
-    setRow(key, { itemId, levelId: level.id, rate: level.cost });
+    // Same medicine can come from any supplier; use this supplier's last price when there is one.
+    setRow(key, { itemId, levelId: level.id, rate: supplierRate(itemId, level.factor) ?? level.cost });
     // Lead time of the slowest product sets the expected date for a fresh order.
     if (!existing) {
       const lead = Math.max(item.leadTimeDays, ...rows.filter((r) => r.itemId && r.key !== key).map((r) => itemById[r.itemId].leadTimeDays));
@@ -70,8 +82,11 @@ export function PurchaseOrderForm({ existing, initialSupplierId }: { existing?: 
     }
   };
 
-  const ownItems = useMemo(() => items.filter((i) => i.supplierId === supplierId), [items, supplierId]);
-  const otherItems = useMemo(() => items.filter((i) => i.supplierId !== supplierId), [items, supplierId]);
+  // Any product can be ordered from any supplier; ones bought from this supplier before are listed first.
+  const usualIds = useMemo(() => new Set(supplierItemIds(purchaseOrders, supplierId)), [purchaseOrders, supplierId]);
+  const isUsual = (i: { id: string; supplierId: string }) => !!supplierId && (usualIds.has(i.id) || i.supplierId === supplierId);
+  const ownItems = useMemo(() => items.filter((i) => isUsual(i)), [items, supplierId, usualIds]); // eslint-disable-line react-hooks/exhaustive-deps
+  const otherItems = useMemo(() => items.filter((i) => !isUsual(i)), [items, supplierId, usualIds]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const computed = rows.map((r) => {
     const item = r.itemId ? itemById[r.itemId] : undefined;
@@ -92,11 +107,12 @@ export function PurchaseOrderForm({ existing, initialSupplierId }: { existing?: 
     terms: terms < 0 || terms > 365 ? "Between 0 and 365 days" : "",
   };
   const valid = computed.length > 0 && computed.every((c) => c.valid) && Object.values(headErrors).every((e) => !e);
-  const otherSupplierLines = computed.filter((c) => c.item && supplierId && c.item.supplierId !== supplierId).length;
+  const otherSupplierLines = computed.filter((c) => c.item && supplierId && !isUsual(c.item)).length;
 
-  const save = (place: boolean) => {
+  const [saving, setSaving] = useState(false);
+  const save = async (place: boolean) => {
     setTouched(true);
-    if (!valid) return;
+    if (!valid || saving) return;
     const input: PoInput = {
       supplierId,
       warehouseId,
@@ -114,15 +130,19 @@ export function PurchaseOrderForm({ existing, initialSupplierId }: { existing?: 
         rate: c.row.rate,
       })),
     };
-    let id: string;
+    setSaving(true);
+    let id: string | null;
     if (existing) {
-      updatePurchaseOrder(existing.id, input);
-      if (place) placeOrder(existing.id);
-      id = existing.id;
+      // Save the changes first, then place, so the server places the edited order.
+      const ok = await updatePurchaseOrder(existing.id, input);
+      if (ok && place) placeOrder(existing.id);
+      id = ok ? existing.id : null;
     } else {
-      id = createPurchaseOrder(input, { place });
+      id = await createPurchaseOrder(input, { place });
     }
-    notify(place ? `${id} placed with ${supplierById[supplierId].name} · ${formatCurrency(total)}.` : `${id} saved as draft.`);
+    setSaving(false);
+    if (!id) return; // the reason is already shown
+    notify(place ? `Order placed with ${supplierById[supplierId]?.name ?? "the supplier"} · ${formatCurrency(total)}.` : "Saved as draft.");
     router.push(`/purchases/${id}`);
   };
 
@@ -216,7 +236,7 @@ export function PurchaseOrderForm({ existing, initialSupplierId }: { existing?: 
                       >
                         <option value="">Select product…</option>
                         {ownItems.length > 0 && (
-                          <optgroup label="From this supplier">
+                          <optgroup label="Bought from this supplier before">
                             {ownItems.map((i) => (
                               <option key={i.id} value={i.id}>
                                 {i.name}
@@ -248,7 +268,7 @@ export function PurchaseOrderForm({ existing, initialSupplierId }: { existing?: 
                           value={level.id}
                           onChange={(levelId) => {
                             const l = unitLevels(item).find((x) => x.id === levelId);
-                            setRow(r.key, { levelId, rate: l?.cost ?? r.rate });
+                            setRow(r.key, { levelId, rate: (l && supplierRate(item.id, l.factor)) ?? l?.cost ?? r.rate });
                           }}
                         />
                       ) : (
@@ -323,9 +343,9 @@ export function PurchaseOrderForm({ existing, initialSupplierId }: { existing?: 
       </Card>
 
       {otherSupplierLines > 0 && (
-        <p className="flex items-center gap-2 rounded-lg bg-amber-50 p-3 text-sm text-amber-900">
+        <p className="flex items-center gap-2 rounded-lg bg-sky-50 p-3 text-sm text-sky-900">
           <AlertTriangle className="size-4 shrink-0" aria-hidden />
-          {otherSupplierLines} {otherSupplierLines === 1 ? "product is" : "products are"} usually bought from a different supplier. Check before placing.
+          {otherSupplierLines} {otherSupplierLines === 1 ? "product is" : "products are"} new for this supplier. That is fine; just check the price.
         </p>
       )}
       {touched && !valid && (

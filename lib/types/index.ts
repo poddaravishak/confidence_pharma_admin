@@ -563,6 +563,8 @@ export interface GoodsReceipt {
 
 export interface PurchaseOrder {
   id: string;
+  /** Number people read, e.g. PO-2612-0007 (from the server). Falls back to id. */
+  poNumber?: string;
   supplierId: string;
   /** Warehouse the goods are expected at */
   warehouseId: string;

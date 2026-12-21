@@ -25,14 +25,26 @@ function normalisePhone(raw: string): string | null {
   return /^01[3-9]\d{8}$/.test(local) ? `+88${local}` : null;
 }
 
-export function CustomerFormModal({ customer, onClose, onSaved }: { customer?: Customer; onClose: () => void; onSaved?: (c: Customer) => void }) {
+export function CustomerFormModal({
+  customer,
+  defaults,
+  onClose,
+  onSaved,
+}: {
+  customer?: Customer;
+  /** Prefill for a new customer, e.g. from what was typed in a search box. */
+  defaults?: { businessName?: string; phone?: string };
+  onClose: () => void;
+  /** Called with the saved customer (the server copy, with its real id, when online). */
+  onSaved?: (c: Customer) => void;
+}) {
   const { customers, saveCustomer, currentUser } = useAppStore();
   const editing = Boolean(customer);
   const [f, setF] = useState({
-    businessName: customer?.businessName ?? "",
+    businessName: customer?.businessName ?? defaults?.businessName ?? "",
     ownerName: customer?.ownerName ?? "",
     customerType: (customer?.customerType ?? "PHARMACY") as CustomerType,
-    phone: customer?.phone ?? "",
+    phone: customer?.phone ?? defaults?.phone ?? "",
     whatsappNumber: customer?.whatsappNumber ?? "",
     email: customer?.email ?? "",
     fullAddress: customer?.address.fullAddress ?? "",
@@ -45,6 +57,7 @@ export function CustomerFormModal({ customer, onClose, onSaved }: { customer?: C
     status: (customer?.verificationStatus ?? "APPROVED") as VerificationStatus,
   });
   const [tried, setTried] = useState(false);
+  const [saving, setSaving] = useState(false);
   const set = <K extends keyof typeof f>(k: K, v: (typeof f)[K]) => setF((p) => ({ ...p, [k]: v }));
 
   const phone = normalisePhone(f.phone);
@@ -63,9 +76,9 @@ export function CustomerFormModal({ customer, onClose, onSaved }: { customer?: C
   const valid = Object.values(errors).every((e) => !e);
   const err = (k: keyof typeof errors) => (tried ? errors[k] : undefined);
 
-  const submit = () => {
+  const submit = async () => {
     setTried(true);
-    if (!valid || !phone) return;
+    if (!valid || !phone || saving) return;
     const now = new Date().toISOString();
     const base: Customer = customer ?? {
       id: `cust-${Date.now()}`,
@@ -104,8 +117,12 @@ export function CustomerFormModal({ customer, onClose, onSaved }: { customer?: C
         landmark: f.landmark.trim() || undefined,
       },
     };
-    saveCustomer(next);
-    onSaved?.(next);
+    setSaving(true);
+    const saved = await saveCustomer(next);
+    setSaving(false);
+    // Not saved: keep the form open so nothing typed is lost (the reason is already shown).
+    if (!saved) return;
+    onSaved?.(saved);
     onClose();
   };
 
@@ -120,9 +137,9 @@ export function CustomerFormModal({ customer, onClose, onSaved }: { customer?: C
           <button onClick={onClose} className={btn.secondary}>
             Cancel
           </button>
-          <button onClick={submit} disabled={tried && !valid} className={btn.primary}>
+          <button onClick={submit} disabled={(tried && !valid) || saving} className={btn.primary}>
             {editing ? <Save className="size-4" aria-hidden /> : <UserPlus className="size-4" aria-hidden />}
-            {editing ? "Save changes" : "Add customer"}
+            {saving ? "Saving…" : editing ? "Save changes" : "Add customer"}
           </button>
         </>
       }

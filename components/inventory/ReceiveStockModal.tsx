@@ -1,7 +1,7 @@
 "use client";
 
 import { FormSelect } from "@/components/ui/select";
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { AlertTriangle, Boxes, HandCoins, Info, PackagePlus, Plus, ReceiptText, Snowflake, Split, Tag, Trash2, Wallet } from "lucide-react";
 import { InventoryItem, PurchaseOrder, SupplierPaymentMethod } from "@/lib/types";
 import { computeItemStock, daysUntil, formatBase, formatDay } from "@/lib/inventory";
@@ -75,10 +75,15 @@ export function ReceiveStockModal({
   const { currentUser, logAudit } = useAppStore();
   const po = purchaseOrder;
 
+  const primaryWhId = (warehouses.find((w) => w.isPrimary) ?? warehouses[0])?.id ?? "";
   const [warehouseId, setWarehouseId] = useState(
-    po?.warehouseId ??
-      (warehouseFilter !== "ALL" ? warehouseFilter : (warehouses.find((w) => w.isPrimary) ?? warehouses[0]).id)
+    po?.warehouseId ?? (warehouseFilter !== "ALL" ? warehouseFilter : primaryWhId)
   );
+  useEffect(() => {
+    if (!po?.warehouseId && !warehouses.some((w) => w.id === warehouseId) && primaryWhId) {
+      setWarehouseId(warehouseFilter !== "ALL" ? warehouseFilter : primaryWhId);
+    }
+  }, [po?.warehouseId, warehouses, warehouseId, primaryWhId, warehouseFilter]);
   const [supplierId, setSupplierId] = useState(
     po?.supplierId ?? (initialItemId && itemById[initialItemId]?.supplierId) ?? suppliers[0]?.id ?? ""
   );
@@ -334,7 +339,9 @@ export function ReceiveStockModal({
             location: r.line.location,
             quantity: r.base,
           })),
-        }
+        },
+        // Saved with the purchase, so it is linked to the order the server creates.
+        { payNow: paying > 0 ? { amount: paying, method: payMethod, reference: payRef } : undefined }
       );
     }
     if (!ids) {
@@ -342,7 +349,7 @@ export function ReceiveStockModal({
       return;
     }
     applyPrices(ids.grnId);
-    if (paying > 0)
+    if (po && paying > 0)
       recordPayment({
         supplierId: paySupplierId,
         purchaseOrderId: ids.poId,

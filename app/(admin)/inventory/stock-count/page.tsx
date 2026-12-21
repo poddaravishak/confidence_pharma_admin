@@ -1,7 +1,7 @@
 "use client";
 
 import { FormSelect } from "@/components/ui/select";
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { CheckCircle2, ClipboardCheck, ClipboardList, Eye, EyeOff, Plus, Wand2 } from "lucide-react";
 import { InventoryItem, StockBatch, StockCount, StockCountLine } from "@/lib/types";
 import { formatBase, formatDateTime, plural } from "@/lib/inventory";
@@ -395,7 +395,12 @@ function CountLineRow({
 function NewCountModal({ onClose, onCreated }: { onClose: () => void; onCreated: (id: string) => void }) {
   const { warehouses, items, batches, itemById, createCount, notify } = useInventory();
   const categories = Array.from(new Set(items.map((i) => i.category)));
-  const [warehouseId, setWarehouseId] = useState(warehouses[0].id);
+  const [warehouseId, setWarehouseId] = useState(warehouses[0]?.id ?? "");
+  useEffect(() => {
+    if ((!warehouseId || !warehouses.some((w) => w.id === warehouseId)) && warehouses[0]?.id) {
+      setWarehouseId(warehouses[0].id);
+    }
+  }, [warehouses, warehouseId]);
   const [category, setCategory] = useState("ALL");
   const [title, setTitle] = useState("");
 

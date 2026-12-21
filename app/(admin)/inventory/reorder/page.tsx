@@ -91,9 +91,10 @@ function ReorderView() {
   const total = chosen.reduce((s, i) => s + plan(i).cost, 0);
   const supplierCount = new Set(chosen.map((i) => i.supplierId)).size;
 
-  const create = () => {
-    const ids = createDraftsFromReorder(chosen.map((i) => ({ itemId: i.id, packs: plan(i).packs })));
-    notify(`${ids.length} draft purchase ${ids.length === 1 ? "order" : "orders"} created: ${ids.join(", ")}. Review and place ${ids.length === 1 ? "it" : "them"}.`);
+  const create = async () => {
+    const ids = await createDraftsFromReorder(chosen.map((i) => ({ itemId: i.id, packs: plan(i).packs })));
+    if (ids.length === 0) return; // the reason is already shown
+    notify(`${ids.length} draft purchase ${ids.length === 1 ? "order" : "orders"} created. Review and place ${ids.length === 1 ? "it" : "them"}.`);
     setSelected((s) => ({ ...s, ...Object.fromEntries(chosen.map((i) => [i.id, false])) }));
     if (ids.length === 1) router.push(`/purchases/${ids[0]}`);
   };

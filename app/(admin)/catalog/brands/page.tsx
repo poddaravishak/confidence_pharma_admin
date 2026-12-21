@@ -30,7 +30,7 @@ export default function BrandsPage() {
     const q = query.trim().toLowerCase();
     return brands
       .filter((b) => origin === "ALL" || (origin === "LOCAL") === (b.countryOfOrigin === "Bangladesh"))
-      .filter((b) => !q || [b.name, b.countryOfOrigin, b.headquarters, b.dgdaLicenseNo, b.skuPrefix].some((f) => f?.toLowerCase().includes(q)))
+      .filter((b) => !q || [b.name, b.countryOfOrigin, b.headquarters, b.dgdaLicenseNo, b.skuPrefix ?? ""].some((f) => f?.toLowerCase().includes(q)))
       .sort((a, b) => a.name.localeCompare(b.name));
   }, [brands, query, origin]);
 
@@ -130,7 +130,7 @@ export default function BrandsPage() {
                       <td className="px-4 py-3">
                         <div className="flex items-center gap-3">
                           <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-brand-light text-xs font-bold text-brand-primary">
-                            {b.skuPrefix.slice(0, 3)}
+                            {(b.skuPrefix || b.name || "BRD").slice(0, 3).toUpperCase()}
                           </span>
                           <div className="min-w-0">
                             <p className="font-medium text-apptext-primary">{b.name}</p>
@@ -138,7 +138,7 @@ export default function BrandsPage() {
                           </div>
                         </div>
                       </td>
-                      <td className="px-3 py-3 font-mono text-xs text-apptext-primary">{b.skuPrefix}</td>
+                      <td className="px-3 py-3 font-mono text-xs text-apptext-primary">{b.skuPrefix || "—"}</td>
                       <td className="px-3 py-3">
                         <p className="text-apptext-primary">{b.countryOfOrigin}</p>
                         <p className="text-xs text-apptext-secondary">{b.headquarters}</p>
@@ -217,7 +217,12 @@ function BrandModal({
   onClose: () => void;
   onSave: (b: CatalogBrand) => void;
 }) {
-  const [b, setB] = useState(initial);
+  const [b, setB] = useState<CatalogBrand>({
+    ...initial,
+    skuPrefix: initial.skuPrefix ?? "",
+    countryOfOrigin: initial.countryOfOrigin ?? "Bangladesh",
+    headquarters: initial.headquarters ?? "",
+  });
   const [year, setYear] = useState(initial.establishedYear ? String(initial.establishedYear) : "");
   const [tried, setTried] = useState(false);
   const thisYear = 2026;
@@ -230,9 +235,9 @@ function BrandModal({
       : !isNew && productCount > 0 && b.name.trim() !== initial.name
       ? `Renaming is locked while ${productCount} products use this brand.`
       : undefined,
-    prefix: !/^[A-Z0-9]{2,4}$/.test(b.skuPrefix)
+    prefix: !/^[A-Z0-9]{2,4}$/.test(b.skuPrefix ?? "")
       ? "2–4 letters or digits."
-      : others.some((o) => o.skuPrefix === b.skuPrefix)
+      : (isNew || b.skuPrefix !== (initial.skuPrefix ?? "")) && others.some((o) => o.skuPrefix === b.skuPrefix)
       ? "Prefix already used by another brand."
       : undefined,
     country: !b.countryOfOrigin.trim() ? "Country is required." : undefined,

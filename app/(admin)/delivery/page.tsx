@@ -24,7 +24,7 @@ import { DeliveryPersonnel, DeliveryRun, Order } from "@/lib/types";
 import { cn, formatCurrency } from "@/lib/utils";
 import { formatDateTime } from "@/lib/inventory";
 import { amountToCollect, isClosedStatus, ORDER_STATUS_META } from "@/lib/orders";
-import { mockDeliveryZoneRules } from "@/lib/db/mock-data";
+import { useDeliveryRulesQuery } from "@/lib/api/ordersApi";
 import { OPS_TODAY } from "@/lib/db/operations-data";
 import { useAppStore } from "@/lib/store/AppStore";
 import { Badge, btn, Card, CardHeader, EmptyState, Modal, PageHeader, SearchInput, StatCard, Tabs } from "@/components/ui";
@@ -470,6 +470,8 @@ function RunsTab({ runs }: { runs: DeliveryRun[] }) {
 /* ------------------------------------------------------------------ */
 
 function ZonesTab() {
+  const rulesQ = useDeliveryRulesQuery();
+  const zoneRules = rulesQ.data ?? [];
   return (
     <section className="space-y-4">
       <div className="flex gap-3 rounded-xl border border-brand-blue/20 bg-brand-light/40 p-4 text-sm text-apptext-primary">
@@ -484,7 +486,11 @@ function ZonesTab() {
         </p>
       </div>
       <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
-        {mockDeliveryZoneRules.map((rule) => (
+        {rulesQ.isLoading && <p className="text-sm text-apptext-secondary">Loading delivery zones…</p>}
+        {!rulesQ.isLoading && zoneRules.length === 0 && (
+          <p className="text-sm text-apptext-secondary">No delivery zones yet. New orders use the default charge until zones are added.</p>
+        )}
+        {zoneRules.map((rule) => (
           <Card key={rule.id} className="flex flex-col">
             <div className="flex items-start justify-between gap-3 p-5 pb-3">
               <div>
@@ -512,9 +518,9 @@ function ZonesTab() {
               ))}
             </dl>
             <div className="p-5 pt-4">
-              <p className="mb-2 text-xs font-medium text-apptext-secondary">Areas covered ({rule.areasCovered.length})</p>
+              <p className="mb-2 text-xs font-medium text-apptext-secondary">Areas covered ({(rule.areasCovered ?? []).length})</p>
               <div className="flex flex-wrap gap-1.5">
-                {rule.areasCovered.map((a) => (
+                {(rule.areasCovered ?? []).map((a) => (
                   <span key={a} className="rounded-md bg-slate-100 px-2 py-0.5 text-xs text-slate-700">
                     {a}
                   </span>

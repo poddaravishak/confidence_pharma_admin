@@ -1,6 +1,7 @@
 "use client";
 
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
+import { apiErrorMessage } from "@/lib/api/types";
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { useAppStore } from "@/lib/store/AppStore";
 import { useAppSelector } from "@/lib/redux/hooks";
 import {
@@ -21,6 +22,7 @@ import {
   useWalletsQuery,
 } from "@/lib/api/financeApi";
 import { formatCurrency } from "@/lib/utils";
+import { uploadFiles } from "@/lib/api/upload";
 
 /* ------------------------------------------------------------------ */
 /* Payroll (all staff, riders included) and expenses with vouchers.    */
@@ -221,6 +223,33 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
   const [expenses, setExpenses] = useState<Expense[]>([]);
   const by = currentUser?.name ?? "Staff";
 
+  /**
+   * When the server refuses a change, the screen must not keep showing it as if it was saved:
+   * put every list back to the last server copy and ask the server again.
+   */
+  const serverQueries = [empQuery, payItemsQuery, payrollQuery, expensesQuery];
+  const serverRef = useRef(serverQueries);
+  serverRef.current = serverQueries;
+  const resync = useCallback(() => {
+    setResyncTick((t) => t + 1);
+    for (const q of serverRef.current) {
+      try {
+        void q.refetch();
+      } catch {
+        /* query not started (signed out) */
+      }
+    }
+  }, []);
+  /** Error handler for a server call: says what was not saved and why, then shows the saved data again. */
+  const failed = useCallback(
+    (what: string) => (err: unknown) => {
+      notify(`${what} was NOT saved: ${apiErrorMessage(err, "the server did not answer")}. The screen now shows the saved data again.`, "warning");
+      resync();
+    },
+    [notify, resync]
+  );
+
+  const [resyncTick, setResyncTick] = useState(0);
   useEffect(() => {
     if (!empQuery.data?.items) return;
     setStoredStaff(
@@ -236,7 +265,7 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
         riderId: e.riderId ?? undefined,
       }))
     );
-  }, [empQuery.data]);
+  }, [empQuery.data, resyncTick]);
 
   useEffect(() => {
     if (!payItemsQuery.data) return;
@@ -250,7 +279,7 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
         amount: i.amount,
       }))
     );
-  }, [payItemsQuery.data]);
+  }, [payItemsQuery.data, resyncTick]);
 
   useEffect(() => {
     if (!payrollQuery.data?.items) return;
@@ -265,7 +294,7 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
         by: p.paidByName ?? "Accounts",
       }))
     );
-  }, [payrollQuery.data]);
+  }, [payrollQuery.data, resyncTick]);
 
   useEffect(() => {
     if (!expensesQuery.data?.items) return;
@@ -282,7 +311,7 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
         by: e.recordedByName ?? "Staff",
       }))
     );
-  }, [expensesQuery.data]);
+  }, [expensesQuery.data, resyncTick]);
 
   const walletIdFor = (paidFrom: PaidFrom) => {
     const ws = walletsQuery.data ?? [];
@@ -327,7 +356,7 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
         status: record.active ? "ACTIVE" : "TERMINATED",
       };
       const req = input.id && isUuid(input.id) ? updateEmployee({ id: input.id, body }) : createEmployee(body);
-      void req.unwrap().catch(() => notify(`Failed to sync staff "${record.name}" to server.`, "warning"));
+      void req.unwrap().catch(failed(`Staff "${record.name}"`));
     }
     return record;
   };
@@ -345,13 +374,13 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
     if (hasToken && isUuid(i.staffId)) {
       void createPayItemMut({ employeeId: i.staffId, month: i.month, kind: i.kind, note: i.note, amount: i.amount })
         .unwrap()
-        .catch(() => notify("Failed to save pay item on server.", "warning"));
+        .catch(failed("Pay item"));
     }
   };
   const removePayItem = (id: string) => {
     setPayItems((prev) => prev.filter((i) => i.id !== id));
     if (hasToken && isUuid(id)) {
-      void deletePayItemMut(id).unwrap().catch(() => notify("Failed to remove pay item on server.", "warning"));
+      void deletePayItemMut(id).unwrap().catch(failed("Removing the pay item"));
     }
   };
 
@@ -388,7 +417,7 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
         deductionAmount: sum.deductions,
       })
         .unwrap()
-        .catch(() => notify("Salary saved locally but server sync failed.", "warning"));
+        .catch(failed("Salary payment"));
     }
     return p;
   };
@@ -396,7 +425,7 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
     setPayments((prev) => prev.filter((p) => p.id !== id));
     notify("Payment undone.", "warning");
     if (hasToken && isUuid(id)) {
-      void undoSalary(id).unwrap().catch(() => notify("Failed to undo payment on server.", "warning"));
+      void undoSalary(id).unwrap().catch(failed("Undo salary payment"));
     }
   };
 
@@ -417,7 +446,7 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
         attachmentUrls: e.vouchers,
       })
         .unwrap()
-        .catch(() => notify("Failed to save expense on server.", "warning"));
+        .catch(failed("Expense"));
     }
     return record;
   };
@@ -426,19 +455,19 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
     logAudit("EXPENSE_APPROVED", "ACCOUNTS", `Expense ${id} approved.`);
     notify("Expense approved.");
     if (hasToken && isUuid(id)) {
-      void approveExpenseMut(id).unwrap().catch(() => notify("Failed to approve expense on server.", "warning"));
+      void approveExpenseMut(id).unwrap().catch(failed("Expense approval"));
     }
   };
   const addVouchers = (expenseId: string, vouchers: Voucher[]) => {
     setExpenses((prev) => prev.map((e) => (e.id === expenseId ? { ...e, vouchers: [...e.vouchers, ...vouchers] } : e)));
     if (hasToken && isUuid(expenseId)) {
-      void addVouchersMut({ id: expenseId, vouchers }).unwrap().catch(() => notify("Failed to save vouchers on server.", "warning"));
+      void addVouchersMut({ id: expenseId, vouchers }).unwrap().catch(failed("Vouchers"));
     }
   };
   const removeVoucher = (expenseId: string, voucherId: string) => {
     setExpenses((prev) => prev.map((e) => (e.id === expenseId ? { ...e, vouchers: e.vouchers.filter((v) => v.id !== voucherId) } : e)));
     if (hasToken && isUuid(expenseId)) {
-      void removeVoucherMut({ id: expenseId, voucherId }).unwrap().catch(() => notify("Failed to remove voucher on server.", "warning"));
+      void removeVoucherMut({ id: expenseId, voucherId }).unwrap().catch(failed("Removing the voucher"));
     }
   };
 
@@ -473,18 +502,9 @@ export function useFinance() {
   return ctx;
 }
 
-/** Read picked image files as data URLs so they can be previewed and kept in state. */
-export function readImages(files: FileList | File[]): Promise<Voucher[]> {
+/** Upload picked image files (stored on Cloudinary) and return them as vouchers. */
+export async function readImages(files: FileList | File[]): Promise<Voucher[]> {
   const list = Array.from(files).filter((f) => f.type.startsWith("image/"));
-  return Promise.all(
-    list.map(
-      (f) =>
-        new Promise<Voucher>((resolve, reject) => {
-          const r = new FileReader();
-          r.onload = () => resolve({ id: uid("vc"), name: f.name, url: String(r.result) });
-          r.onerror = () => reject(r.error);
-          r.readAsDataURL(f);
-        })
-    )
-  );
+  const uploaded = await uploadFiles("vouchers", list);
+  return uploaded.map((u) => ({ id: uid("vc"), name: u.originalName, url: u.fileUrl }));
 }

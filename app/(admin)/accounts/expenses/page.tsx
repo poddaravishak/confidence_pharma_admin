@@ -145,19 +145,29 @@ function VoucherThumbs({ vouchers, onOpen }: { vouchers: Voucher[]; onOpen: () =
 function VoucherPicker({ vouchers, onAdd, onRemove }: { vouchers: Voucher[]; onAdd: (v: Voucher[]) => void; onRemove: (id: string) => void }) {
   const inputRef = useRef<HTMLInputElement>(null);
   const [dragging, setDragging] = useState(false);
+  const [uploading, setUploading] = useState(false);
+  const [uploadError, setUploadError] = useState<string | null>(null);
   const room = MAX_VOUCHERS - vouchers.length;
 
   const take = async (files: FileList | null) => {
-    if (!files || room <= 0) return;
-    const read = await readImages(Array.from(files).slice(0, room));
-    if (read.length) onAdd(read);
+    if (!files || room <= 0 || uploading) return;
+    setUploadError(null);
+    setUploading(true);
+    try {
+      const read = await readImages(Array.from(files).slice(0, room));
+      if (read.length) onAdd(read);
+    } catch (e) {
+      setUploadError(`Upload failed: ${e instanceof Error ? e.message : "please try again"}`);
+    } finally {
+      setUploading(false);
+    }
   };
 
   return (
     <div className="space-y-3">
       <button
         type="button"
-        disabled={room <= 0}
+        disabled={room <= 0 || uploading}
         onClick={() => inputRef.current?.click()}
         onDragOver={(e) => {
           e.preventDefault();
@@ -175,9 +185,14 @@ function VoucherPicker({ vouchers, onAdd, onRemove }: { vouchers: Voucher[]; onA
         )}
       >
         <ImagePlus className="size-6 text-brand-primary" aria-hidden />
-        <span className="text-sm font-medium text-apptext-primary">Upload voucher photos</span>
+        <span className="text-sm font-medium text-apptext-primary">{uploading ? "Uploading..." : "Upload voucher photos"}</span>
         <span className="text-xs text-apptext-secondary">Pick several at once or drop them here · up to {MAX_VOUCHERS} images</span>
       </button>
+      {uploadError && (
+        <p role="alert" className="text-xs text-rose-600">
+          {uploadError}
+        </p>
+      )}
       <input
         ref={inputRef}
         type="file"
