@@ -778,8 +778,10 @@ export function InventoryProvider({ children }: { children: React.ReactNode }) {
 
   const addItem: InventoryContextValue["addItem"] = async (item, opening) => {
     setItems((prev) => [item, ...prev]);
+    let tempBatchId: string | null = null;
     if (opening && opening.quantity > 0) {
       const id = next("bt-");
+      tempBatchId = id;
       setBatches((prev) => [
         ...prev,
         {
@@ -814,6 +816,62 @@ export function InventoryProvider({ children }: { children: React.ReactNode }) {
       const category = catQuery.data?.items.find((c) => same(c.nameEn, item.category) || same(c.slug, item.category));
       const subcategory = category?.subcategories?.find((sc) => same(sc.nameEn, item.subcategory));
       const brand = brandQuery.data?.items.find((b) => same(b.name, item.brand));
+
+      // Build unique, normalized packSizes array (base unit + pack levels) so backend persists the full ladder.
+      const seenMult = new Set<number>([1]);
+      const extraPacks = (item.packSizes ?? [])
+        .filter((p) => p.multiplierToBase > 1 && !seenMult.has(Math.round(p.multiplierToBase)))
+        .sort((a, b) => a.multiplierToBase - b.multiplierToBase)
+        .map((p, idx) => {
+          const mult = Math.round(p.multiplierToBase);
+          seenMult.add(mult);
+          return {
+            packNameEn: p.packNameEn.slice(0, 50),
+            packNameBn: (p.packNameBn || p.packNameEn).slice(0, 50),
+            multiplierToBase: mult,
+            packMrp: p.packMrp,
+            packSellingPrice: p.packSellingPrice,
+            isBase: false,
+            isDefault: Boolean(p.isDefault),
+            isSellable: p.isSellable !== false,
+            isPurchaseUnit: Boolean(p.isPurchaseUnit),
+            barcode: p.barcode?.trim() ? p.barcode.trim().slice(0, 14) : null,
+            displayOrder: idx + 1,
+          };
+        });
+      const packSizesPayload = extraPacks.length > 0
+        ? (() => {
+            const hasDefault = extraPacks.some((p) => p.isDefault);
+            const hasPurchase = extraPacks.some((p) => p.isPurchaseUnit);
+            let defaultAssigned = false;
+            let purchaseAssigned = false;
+            const normalizedExtras = extraPacks.map((p, idx) => {
+              const isDefault = p.isDefault && !defaultAssigned ? ((defaultAssigned = true), true) : false;
+              const isPurchaseUnit =
+                (p.isPurchaseUnit || (!hasPurchase && idx === extraPacks.length - 1)) && !purchaseAssigned
+                  ? ((purchaseAssigned = true), true)
+                  : false;
+              return { ...p, isDefault, isPurchaseUnit };
+            });
+            return [
+              {
+                packNameEn: item.baseUnit.slice(0, 50),
+                packNameBn: (item.baseUnit || "Unit").slice(0, 50),
+                multiplierToBase: 1,
+                packMrp: item.mrp,
+                packSellingPrice: item.sellingPrice,
+                isBase: true,
+                isDefault: !hasDefault,
+                isSellable: true,
+                isPurchaseUnit: false,
+                barcode: null,
+                displayOrder: 0,
+              },
+              ...normalizedExtras,
+            ];
+          })()
+        : undefined;
+
       return createProductMut({
         categoryId: category?.id,
         subcategoryId: subcategory?.id,
@@ -847,9 +905,10 @@ export function InventoryProvider({ children }: { children: React.ReactNode }) {
         description: item.description,
         status: item.status ?? "ACTIVE",
         isActive: item.isActive,
-        defaultSupplierId: item.supplierId && isUuid(item.supplierId) ? item.supplierId : undefined,
+        defaultSupplierId: item.supplierId && isUuid(item.supplierId) ? item.supplierId : null,
         defaultWarehouseId: item.defaultWarehouseId && isUuid(item.defaultWarehouseId) ? item.defaultWarehouseId : null,
         defaultLocation: item.defaultLocation || null,
+        ...(packSizesPayload ? { packSizes: packSizesPayload } : {}),
         openingStock: opening && isUuid(opening.warehouseId) ? opening : undefined,
       })
         .unwrap()
@@ -857,11 +916,13 @@ export function InventoryProvider({ children }: { children: React.ReactNode }) {
           // Swap the temporary copy for the saved one so orders use the real id.
           const saved = withCatalogDefaults(apiProductToItem(created));
           setItems((prev) => prev.map((i) => (i.id === item.id ? saved : i)));
+          if (tempBatchId) setBatches((prev) => prev.filter((b) => b.id !== tempBatchId));
           return saved;
         })
-        .catch(() => {
-          notify(`${item.name} could not be saved on the server. Check the details and try again.`, "warning");
+        .catch((err) => {
+          notify(`${item.name} could not be saved: ${apiErrorMessage(err, "check the details and try again")}`, "warning");
           setItems((prev) => prev.filter((i) => i.id !== item.id));
+          if (tempBatchId) setBatches((prev) => prev.filter((b) => b.id !== tempBatchId));
           return null;
         });
     }

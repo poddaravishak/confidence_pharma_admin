@@ -176,14 +176,19 @@ function CatalogView() {
     const header = [
       "sku", "name", "name_bn", "generic_name", "strength", "dosage_form", "brand", "category", "subcategory",
       "base_unit", "pack_unit", "units_per_pack", "cost_price", "selling_price", "mrp", "pack_price", "pack_mrp",
-      "margin_pct", "vat_pct", "rx_required", "cold_chain", "status", "sellable_base_units", "supplier", "barcode", "dgda_reg_no",
+      "margin_pct", "vat_pct", "max_discount_pct", "min_order_qty", "reorder_level", "lead_time_days",
+      "rx_required", "controlled", "cold_chain", "storage_condition", "status", "sellable_base_units",
+      "supplier", "warehouse", "rack_location", "barcode", "dgda_reg_no", "description",
     ];
     const data = list.map((p) => [
       p.sku, p.name, p.nameBn ?? "", p.genericName, p.strength ?? "", p.dosageForm ?? p.medicineType, p.brand, p.category,
       p.subcategory ?? "", p.baseUnit, p.packUnit, p.unitsPerPack, p.costPrice, p.sellingPrice, p.mrp, packPrice(p), packMrp(p),
-      marginPct(p.costPrice, p.sellingPrice)?.toFixed(1) ?? "", p.vatPct ?? 0, p.isPrescriptionRequired ? "yes" : "no",
-      p.isColdChain ? "yes" : "no", productStatus(p).toLowerCase(), stock[p.id].sellable, supplierById[p.supplierId]?.name ?? "",
-      p.barcode ?? "", p.dgdaRegNo ?? "",
+      marginPct(p.costPrice, p.sellingPrice)?.toFixed(1) ?? "", p.vatPct ?? 0, p.maxDiscountPct ?? 0, p.minOrderQty ?? 1,
+      p.reorderLevel ?? 0, p.leadTimeDays ?? 3, p.isPrescriptionRequired ? "yes" : "no", p.isControlled ? "yes" : "no",
+      p.isColdChain ? "yes" : "no", p.storageCondition ?? "", productStatus(p).toLowerCase(), stock[p.id].sellable,
+      p.supplierId && supplierById[p.supplierId] ? supplierById[p.supplierId].name : "in-house",
+      p.defaultWarehouseId && warehouseById[p.defaultWarehouseId] ? warehouseById[p.defaultWarehouseId].name : "",
+      p.defaultLocation ?? "", p.barcode ?? "", p.dgdaRegNo ?? "", p.description ?? "",
     ]);
     downloadCsv(`catalog-${new Date().toISOString().slice(0, 10)}.csv`, [header, ...data]);
     logAudit("CATALOG_EXPORTED", "CATALOG", `${list.length} products exported to CSV.`);

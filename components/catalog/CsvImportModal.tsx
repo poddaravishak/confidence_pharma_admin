@@ -1,47 +1,57 @@
 "use client";
 
 import React, { useMemo, useState } from "react";
-import { CheckCircle2, CircleAlert, Download, FileUp, Upload } from "lucide-react";
+import { CheckCircle2, CircleAlert, Download, FileUp, Loader2, Upload } from "lucide-react";
 import { InventoryItem, PackSize } from "@/lib/types";
 import { ALL_CUSTOMER_TYPES, STORAGE_CONDITIONS } from "@/lib/db/catalog-data";
 import { cn, formatCurrency } from "@/lib/utils";
 import { Badge, Modal, btn, inputClass } from "@/components/ui";
-import { useInventory } from "@/components/inventory/InventoryProvider";
+import { OpeningStockInput, useInventory } from "@/components/inventory/InventoryProvider";
 import { useAppStore } from "@/lib/store/AppStore";
 import { useCatalog } from "./CatalogProvider";
-import { downloadCsv, generateSku, parseCsv, round2, yes } from "./catalog-utils";
-import { suggestSupplier } from "./product-draft";
+import { downloadCsv, generateSku, parseCsv, round2, toCsv, yes } from "./catalog-utils";
 import { unitNameBn, validateLadder } from "@/lib/units";
 
 const COLUMNS: { key: string; required?: boolean; example: string; note: string }[] = [
-  { key: "name", required: true, example: "Ace Plus 500mg Tablet", note: "Brand name with strength" },
-  { key: "generic_name", required: true, example: "Paracetamol + Caffeine", note: "" },
-  { key: "brand", required: true, example: "Square Pharmaceuticals", note: "Must match a brand in master data" },
-  { key: "category", required: true, example: "Allopathic", note: "Must match a category" },
-  { key: "subcategory", example: "Analgesics", note: "Optional" },
-  { key: "strength", example: "500mg", note: "" },
-  { key: "dosage_form", example: "Tablet", note: "" },
-  { key: "base_unit", required: true, example: "Tablet", note: "Unit stock is counted in" },
-  { key: "pack_levels", example: "Strip=10;Box=10", note: "Optional ladder, smallest first: each level = count of the level below" },
+  { key: "sku", example: "", note: "Optional — auto-generated if empty" },
+  { key: "name", required: true, example: "Napa 500mg Tablet", note: "Product name with strength" },
+  { key: "name_bn", example: "নাপা ৫০০ মিগ্রা", note: "Optional Bangla name" },
+  { key: "generic_name", required: true, example: "Paracetamol", note: "Generic name" },
+  { key: "brand", required: true, example: "Beximco Pharmaceuticals PLC.", note: "Exact brand name from master list" },
+  { key: "category", required: true, example: "Pain & Fever (Analgesic)", note: "Exact category name from master list" },
+  { key: "subcategory", example: "Paracetamol", note: "Optional" },
+  { key: "strength", example: "500mg", note: "Optional" },
+  { key: "dosage_form", example: "Tablet", note: "Optional (e.g. Tablet, Syrup, Capsule)" },
+  { key: "base_unit", required: true, example: "Tablet", note: "Smallest unit stock is counted in" },
+  { key: "pack_levels", example: "Strip=10;Box=10", note: "Optional ladder: each number = count of level below" },
   { key: "pack_unit", example: "Box", note: "Default sale unit" },
-  { key: "units_per_pack", example: "100", note: "Base units in one pack (when pack_levels is empty)" },
-  { key: "cost_price", required: true, example: "2.10", note: "Per base unit" },
-  { key: "selling_price", required: true, example: "2.40", note: "Per base unit" },
-  { key: "mrp", required: true, example: "2.80", note: "Per base unit" },
-  { key: "reorder_level", example: "2000", note: "Base units" },
-  { key: "barcode", example: "", note: "Optional" },
-  { key: "dgda_reg_no", example: "032-0101-001", note: "" },
-  { key: "rx_required", example: "no", note: "yes / no" },
-  { key: "cold_chain", example: "no", note: "yes / no" },
-  { key: "status", example: "draft", note: "active / draft (default draft)" },
-];
-
-const SAMPLE = [
-  COLUMNS.map((c) => c.key),
-  ["Ace Plus 500mg Tablet", "Paracetamol + Caffeine", "Square Pharmaceuticals", "Allopathic", "Analgesics", "500mg + 65mg", "Tablet", "Tablet", "Strip=10;Box=10", "Box", "", "2.10", "2.40", "2.80", "2000", "", "032-0101-001", "no", "no", "active"],
-  ["Ciprocin 250mg Tablet", "Ciprofloxacin", "Beximco Pharmaceuticals", "Allopathic", "Antibiotics", "250mg", "Tablet", "Tablet", "Strip=10;Box=2;Carton=50", "Box", "", "8", "9.5", "11", "500", "", "037-0221-008", "yes", "no", "active"],
-  ["Orsaline-N Sachet", "Oral Rehydration Salts", "ACI", "Nutrition", "Oral rehydration", "10.25g", "Powder (sachet)", "Sachet", "Box=20;Carton=25", "Box", "", "4.5", "5.2", "6", "400", "", "", "no", "no", "draft"],
-  ["Insulin pen needle 4mm", "Pen needle", "Novo Nordisk", "Medical devices", "", "32G 4mm", "Device", "Piece", "", "Box", "100", "12", "16", "14", "", "", "", "no", "no", "active"],
+  { key: "units_per_pack", example: "100", note: "Base units per pack (when pack_levels is empty)" },
+  { key: "cost_price", required: true, example: "1.00", note: "Buying cost per base unit" },
+  { key: "selling_price", required: true, example: "1.20", note: "Selling price per base unit" },
+  { key: "mrp", required: true, example: "1.50", note: "MRP per base unit" },
+  { key: "vat_pct", example: "0", note: "Optional VAT % (0–100)" },
+  { key: "max_discount_pct", example: "5", note: "Optional max discount % (0–100)" },
+  { key: "min_order_qty", example: "1", note: "Optional min order quantity (default 1)" },
+  { key: "reorder_level", example: "200", note: "Optional reorder level (base units)" },
+  { key: "min_stock", example: "50", note: "Optional minimum stock (base units)" },
+  { key: "max_stock", example: "5000", note: "Optional maximum stock (base units)" },
+  { key: "lead_time_days", example: "3", note: "Optional lead time in days (default 3)" },
+  { key: "supplier", example: "", note: "Optional — leave blank (or write in-house) for no supplier / in-house stock" },
+  { key: "warehouse", example: "", note: "Optional warehouse name or code (needed only if opening_qty > 0)" },
+  { key: "rack_location", example: "A-01-01", note: "Optional rack / bin location" },
+  { key: "barcode", example: "", note: "Optional barcode" },
+  { key: "dgda_reg_no", example: "", note: "Optional DGDA registration no." },
+  { key: "rx_required", example: "no", note: "yes / no (default no)" },
+  { key: "controlled", example: "no", note: "yes / no (default no)" },
+  { key: "cold_chain", example: "no", note: "yes / no (default no)" },
+  { key: "storage_condition", example: "Below 30°C, dry place", note: "Optional storage note" },
+  { key: "description", example: "", note: "Optional description" },
+  { key: "status", example: "active", note: "active / draft (default draft)" },
+  { key: "opening_qty", example: "500", note: "Optional in-house opening stock in base units" },
+  { key: "opening_batch", example: "OPEN-001", note: "Optional — auto-generated if empty" },
+  { key: "opening_mfg", example: "", note: "Optional YYYY-MM-DD" },
+  { key: "opening_expiry", example: "2028-12-31", note: "Required when opening_qty > 0 (future YYYY-MM-DD)" },
+  { key: "opening_unit_cost", example: "", note: "Optional — defaults to cost_price" },
 ];
 
 interface PreviewRow {
@@ -52,6 +62,15 @@ interface PreviewRow {
 }
 
 const norm = (h: string) => h.trim().toLowerCase().replace(/[\s-]+/g, "_");
+const isNoSupplier = (val: string) => !val || /^(in[- ]?house|none|n\/a|na|-|self|own)$/i.test(val.trim());
+const isIsoDate = (val: string) => /^\d{4}-\d{2}-\d{2}$/.test(val.trim());
+const todayStr = () => new Date().toISOString().slice(0, 10);
+
+function futureDateExample() {
+  const d = new Date();
+  d.setFullYear(d.getFullYear() + 2);
+  return d.toISOString().slice(0, 10);
+}
 
 /**
  * "Strip=10;Box=2;Carton=50" → [{Strip, 10}, {Box, 20}, {Carton, 1000}].
@@ -72,11 +91,128 @@ function parseLevels(src: string): { name: string; factor: number }[] | null {
 }
 
 export function CsvImportModal({ onClose }: { onClose: () => void }) {
-  const { addItem, notify, suppliers } = useInventory();
+  const { addItem, notify, suppliers, warehouses } = useInventory();
   const { logAudit } = useAppStore();
-  const { products, brands, categories } = useCatalog();
+  const { products, brands, categories, units, dosageForms } = useCatalog();
   const [text, setText] = useState("");
   const [step, setStep] = useState<"paste" | "preview">("paste");
+  const [importing, setImporting] = useState(false);
+
+  const primaryWarehouse = useMemo(
+    () => warehouses.find((w) => w.isPrimary) ?? warehouses[0],
+    [warehouses]
+  );
+
+  // Build template rows using real master names from the DB so the downloaded file imports cleanly right away.
+  const sampleRows = useMemo(() => {
+    const b1 = brands[0]?.name ?? "Beximco Pharmaceuticals PLC.";
+    const b2 = brands[1]?.name ?? b1;
+    const c1 = categories[0]?.nameEn ?? "Pain & Fever (Analgesic)";
+    const s1 = categories[0]?.subcategories?.[0]?.nameEn ?? "";
+    const c2 = categories[1]?.nameEn ?? c1;
+    const s2 = categories[1]?.subcategories?.[0]?.nameEn ?? "";
+    const wh = primaryWarehouse?.name ?? "";
+    const exp = futureDateExample();
+    const header = COLUMNS.map((c) => c.key);
+
+    const row1: Record<string, string> = {
+      sku: "",
+      name: "Napa 500mg Tablet",
+      name_bn: "নাপা ৫০০ মিগ্রা",
+      generic_name: "Paracetamol",
+      brand: b1,
+      category: c1,
+      subcategory: s1,
+      strength: "500mg",
+      dosage_form: "Tablet",
+      base_unit: "Tablet",
+      pack_levels: "Strip=10;Box=10",
+      pack_unit: "Box",
+      units_per_pack: "",
+      cost_price: "1.00",
+      selling_price: "1.20",
+      mrp: "1.50",
+      vat_pct: "0",
+      max_discount_pct: "5",
+      min_order_qty: "1",
+      reorder_level: "200",
+      min_stock: "50",
+      max_stock: "5000",
+      lead_time_days: "3",
+      supplier: "", // Blank = in-house stock (no supplier)
+      warehouse: wh,
+      rack_location: "A-01-01",
+      barcode: "",
+      dgda_reg_no: "",
+      rx_required: "no",
+      controlled: "no",
+      cold_chain: "no",
+      storage_condition: STORAGE_CONDITIONS[0],
+      description: "In-house stock item",
+      status: "active",
+      opening_qty: wh ? "500" : "",
+      opening_batch: wh ? "OPEN-001" : "",
+      opening_mfg: "",
+      opening_expiry: wh ? exp : "",
+      opening_unit_cost: "",
+    };
+
+    const row2: Record<string, string> = {
+      sku: "",
+      name: "Seclo 20mg Capsule",
+      name_bn: "",
+      generic_name: "Omeprazole",
+      brand: b2,
+      category: c2,
+      subcategory: s2,
+      strength: "20mg",
+      dosage_form: "Capsule",
+      base_unit: "Capsule",
+      pack_levels: "",
+      pack_unit: "Box",
+      units_per_pack: "100",
+      cost_price: "4.50",
+      selling_price: "5.20",
+      mrp: "6.00",
+      vat_pct: "0",
+      max_discount_pct: "5",
+      min_order_qty: "1",
+      reorder_level: "100",
+      min_stock: "50",
+      max_stock: "2000",
+      lead_time_days: "3",
+      supplier: "", // Blank = in-house / no supplier
+      warehouse: "",
+      rack_location: "",
+      barcode: "",
+      dgda_reg_no: "",
+      rx_required: "yes",
+      controlled: "no",
+      cold_chain: "no",
+      storage_condition: STORAGE_CONDITIONS[0],
+      description: "",
+      status: "draft",
+      opening_qty: "",
+      opening_batch: "",
+      opening_mfg: "",
+      opening_expiry: "",
+      opening_unit_cost: "",
+    };
+
+    return [header, COLUMNS.map((c) => row1[c.key] ?? ""), COLUMNS.map((c) => row2[c.key] ?? "")];
+  }, [brands, categories, primaryWarehouse]);
+
+  const findWarehouse = (raw: string) => {
+    const q = raw.trim().toLowerCase();
+    if (!q) return undefined;
+    return warehouses.find((w) => w.name.toLowerCase() === q || w.code.toLowerCase() === q);
+  };
+
+  const findSupplier = (raw: string) => {
+    const q = raw.trim().toLowerCase();
+    if (isNoSupplier(q)) return undefined;
+    return suppliers.find((s) => s.name.toLowerCase() === q || s.companyName?.toLowerCase() === q);
+  };
 
   const rows = useMemo<PreviewRow[]>(() => {
     if (step !== "preview") return [];
@@ -84,77 +220,194 @@ export function CsvImportModal({ onClose }: { onClose: () => void }) {
     if (grid.length < 2) return [];
     const header = grid[0].map(norm);
     const existing = new Set(products.map((p) => `${p.name.toLowerCase()}|${(p.strength ?? "").toLowerCase()}`));
+    const existingSkus = new Set(products.map((p) => p.sku.toUpperCase()));
+    const seenSkus = new Set<string>();
+    const today = todayStr();
+
     return grid.slice(1).map((cells, i) => {
       const values: Record<string, string> = {};
       header.forEach((h, j) => (values[h] = (cells[j] ?? "").trim()));
       const errors: string[] = [];
       const warnings: string[] = [];
+
       for (const c of COLUMNS) if (c.required && !values[c.key]) errors.push(`${c.key} is required`);
-      const nums = ["cost_price", "selling_price", "mrp"].map((k) => parseFloat(values[k]));
-      if (values.cost_price && !(nums[0] > 0)) errors.push("cost_price must be a number");
-      if (values.selling_price && !(nums[1] > 0)) errors.push("selling_price must be a number");
-      if (values.mrp && !(nums[2] > 0)) errors.push("mrp must be a number");
-      if (nums[1] > 0 && nums[2] > 0 && nums[1] > nums[2]) errors.push("selling_price is above mrp");
-      if (values.units_per_pack && !/^\d+$/.test(values.units_per_pack)) errors.push("units_per_pack must be a whole number");
+
+      if (values.sku) {
+        const up = values.sku.toUpperCase();
+        if (existingSkus.has(up)) errors.push(`sku "${up}" already exists`);
+        else if (seenSkus.has(up)) errors.push(`duplicate sku "${up}" in CSV`);
+        seenSkus.add(up);
+      }
+
+      const cost = parseFloat(values.cost_price);
+      const sell = parseFloat(values.selling_price);
+      const mrp = parseFloat(values.mrp);
+      if (values.cost_price && !(cost >= 0)) errors.push("cost_price must be a number");
+      if (values.selling_price && !(sell > 0)) errors.push("selling_price must be > 0");
+      if (values.mrp && !(mrp > 0)) errors.push("mrp must be > 0");
+      if (sell > 0 && mrp > 0 && sell > mrp) errors.push("selling_price is above mrp");
+      if (cost > 0 && sell > 0 && sell < cost) warnings.push("selling below cost");
+
+      for (const k of ["vat_pct", "max_discount_pct"]) {
+        if (values[k]) {
+          const n = parseFloat(values[k]);
+          if (!(n >= 0 && n <= 100)) errors.push(`${k} must be 0–100`);
+        }
+      }
+      for (const k of ["min_order_qty", "units_per_pack", "reorder_level", "min_stock", "max_stock", "lead_time_days"]) {
+        if (values[k] && !/^\d+$/.test(values[k])) errors.push(`${k} must be a whole number`);
+      }
+
       if (values.pack_levels) {
         const ladder = parseLevels(values.pack_levels);
-        if (!ladder) errors.push('pack_levels must look like "Strip=10;Box=2" (whole numbers of 2 or more)');
+        if (!ladder) errors.push('pack_levels must look like "Strip=10;Box=2" (whole numbers ≥ 2)');
         else {
           const problems = validateLadder([{ name: values.base_unit || "Base", factor: 1 }, ...ladder.map((l) => ({ name: l.name, factor: l.factor }))]);
           errors.push(...problems.map((m) => `pack_levels: ${m}`));
-          if (values.pack_unit && !ladder.some((l) => l.name.toLowerCase() === values.pack_unit.toLowerCase()) && values.pack_unit.toLowerCase() !== (values.base_unit ?? "").toLowerCase())
+          if (
+            values.pack_unit &&
+            !ladder.some((l) => l.name.toLowerCase() === values.pack_unit.toLowerCase()) &&
+            values.pack_unit.toLowerCase() !== (values.base_unit ?? "").toLowerCase()
+          ) {
             errors.push(`pack_unit "${values.pack_unit}" is not in pack_levels`);
+          }
         }
       }
-      if (values.brand && !brands.some((b) => b.name.toLowerCase() === values.brand.toLowerCase())) errors.push(`unknown brand "${values.brand}"`);
+
+      if (values.brand && !brands.some((b) => b.name.toLowerCase() === values.brand.toLowerCase())) {
+        errors.push(`unknown brand "${values.brand}"`);
+      }
       const cat = categories.find((c) => c.nameEn.toLowerCase() === (values.category ?? "").toLowerCase());
       if (values.category && !cat) errors.push(`unknown category "${values.category}"`);
-      if (cat && values.subcategory && !cat.subcategories.some((s) => s.nameEn.toLowerCase() === values.subcategory.toLowerCase()))
+      if (cat && values.subcategory && !cat.subcategories.some((s) => s.nameEn.toLowerCase() === values.subcategory.toLowerCase())) {
         warnings.push(`subcategory "${values.subcategory}" not found, left empty`);
-      if (existing.has(`${(values.name ?? "").toLowerCase()}|${(values.strength ?? "").toLowerCase()}`))
+      }
+
+      // Optional supplier (blank / in-house = no supplier).
+      if (values.supplier && !isNoSupplier(values.supplier) && !findSupplier(values.supplier)) {
+        warnings.push(`supplier "${values.supplier}" not found — saved as In-house stock`);
+      }
+
+      // Optional warehouse.
+      if (values.warehouse && !findWarehouse(values.warehouse)) {
+        errors.push(`unknown warehouse "${values.warehouse}"`);
+      }
+
+      // Optional opening stock (in-house, no supplier needed).
+      if (values.opening_qty) {
+        if (!/^\d+$/.test(values.opening_qty)) {
+          errors.push("opening_qty must be a whole number");
+        } else if (Number(values.opening_qty) > 0) {
+          const targetWh = findWarehouse(values.warehouse ?? "") ?? primaryWarehouse;
+          if (!targetWh) errors.push("add a warehouse first to import opening_qty");
+          if (!values.opening_expiry || !isIsoDate(values.opening_expiry)) {
+            errors.push("opening_expiry (YYYY-MM-DD) is required when opening_qty > 0");
+          } else if (values.opening_expiry <= today) {
+            errors.push("opening_expiry must be a future date");
+          }
+          if (values.opening_mfg && (!isIsoDate(values.opening_mfg) || values.opening_mfg > today)) {
+            errors.push("opening_mfg must be a past/today YYYY-MM-DD date");
+          }
+          if (values.opening_unit_cost && !(parseFloat(values.opening_unit_cost) >= 0)) {
+            errors.push("opening_unit_cost must be a number");
+          }
+        }
+      }
+
+      if (existing.has(`${(values.name ?? "").toLowerCase()}|${(values.strength ?? "").toLowerCase()}`)) {
         warnings.push("a product with this name and strength already exists");
-      if (nums[0] > 0 && nums[1] > 0 && nums[1] < nums[0]) warnings.push("selling below cost");
+      }
+
       return { line: i + 2, values, errors, warnings };
     });
-  }, [step, text, products, brands, categories]);
+  }, [step, text, products, brands, categories, suppliers, warehouses, primaryWarehouse]);
 
   const valid = rows.filter((r) => r.errors.length === 0);
 
-  const runImport = () => {
+  const downloadMasterList = () => {
+    const out: unknown[][] = [["type", "name", "extra"]];
+    brands.forEach((b) => out.push(["brand", b.name, b.countryOfOrigin || ""]));
+    categories.forEach((c) => {
+      out.push(["category", c.nameEn, c.nameBn || ""]);
+      c.subcategories.forEach((s) => out.push(["subcategory", s.nameEn, `in ${c.nameEn}`]));
+    });
+    units.forEach((u) => out.push(["unit", u.name, u.kind]));
+    dosageForms.forEach((d) => out.push(["dosage_form", d.name, d.defaultBaseUnit || ""]));
+    warehouses.forEach((w) => out.push(["warehouse", w.name, w.code]));
+    suppliers.forEach((s) => out.push(["supplier (optional)", s.name, "Leave blank for in-house"]));
+    downloadCsv("catalog-master-list.csv", out);
+  };
+
+  const runImport = async () => {
+    if (importing || valid.length === 0) return;
+    setImporting(true);
     const taken = new Set(products.map((p) => p.sku.toUpperCase()));
     const stamp = Date.now().toString(36);
-    valid.forEach((r, i) => {
-      const v = r.values;
+    let savedCount = 0;
+    let failedCount = 0;
+
+    for (let i = 0; i < valid.length; i++) {
+      const v = valid[i].values;
       const brand = brands.find((b) => b.name.toLowerCase() === v.brand.toLowerCase())!;
       const cat = categories.find((c) => c.nameEn.toLowerCase() === v.category.toLowerCase())!;
       const sub = cat.subcategories.find((s) => s.nameEn.toLowerCase() === (v.subcategory ?? "").toLowerCase());
-      const sku = generateSku(brand.skuPrefix ?? "", v.name, v.strength ?? "", taken);
+
+      const sku = v.sku ? v.sku.toUpperCase() : generateSku(brand.skuPrefix ?? "", v.name, v.strength ?? "", taken);
       taken.add(sku);
-      const cost = parseFloat(v.cost_price);
-      const sell = parseFloat(v.selling_price);
-      const mrp = parseFloat(v.mrp);
+
+      const cost = parseFloat(v.cost_price) || 0;
+      const sell = parseFloat(v.selling_price) || 0;
+      const mrp = parseFloat(v.mrp) || 0;
       const cold = yes(v.cold_chain);
       const active = /^active$/i.test(v.status ?? "");
-      // Ladder: pack_levels wins, else a single pack_unit × units_per_pack.
+
       const single = Math.max(1, parseInt(v.units_per_pack || "1", 10) || 1);
-      const ladder = (v.pack_levels && parseLevels(v.pack_levels)) || (v.pack_unit && single > 1 ? [{ name: v.pack_unit, factor: single }] : []);
-      const defaultLevel = ladder.find((l) => l.name.toLowerCase() === (v.pack_unit ?? "").toLowerCase()) ?? ladder[ladder.length - 1];
+      const ladder =
+        (v.pack_levels && parseLevels(v.pack_levels)) ||
+        (v.pack_unit && single > 1 && v.pack_unit.toLowerCase() !== v.base_unit.toLowerCase()
+          ? [{ name: v.pack_unit, factor: single }]
+          : []);
+      const defaultLevel =
+        ladder.find((l) => l.name.toLowerCase() === (v.pack_unit ?? "").toLowerCase()) ??
+        ladder[ladder.length - 1];
       const packUnit = defaultLevel?.name ?? v.base_unit;
-      const units = defaultLevel?.factor ?? 1;
+      const unitsPerPack = defaultLevel?.factor ?? 1;
       const packSizes: PackSize[] = ladder.map((l, idx) => ({
-        id: `pk-${l.name.toLowerCase()}`,
+        id: `pk-${l.name.toLowerCase()}-${l.factor}`,
         packNameEn: l.name,
         packNameBn: unitNameBn(l.name),
         multiplierToBase: l.factor,
         packMrp: round2(mrp * l.factor),
         packSellingPrice: round2(sell * l.factor),
         isDefault: l === defaultLevel,
+        isSellable: true,
         isPurchaseUnit: idx === ladder.length - 1,
       }));
+
+      // Optional supplier: blank or "in-house" => no supplier (in-house stock).
+      const matchedSupplier = findSupplier(v.supplier ?? "");
+      const matchedWarehouse = findWarehouse(v.warehouse ?? "");
+      const openingQty = parseInt(v.opening_qty || "0", 10) || 0;
+      const openingWh = matchedWarehouse ?? primaryWarehouse;
+
+      const opening: OpeningStockInput | undefined =
+        openingQty > 0 && openingWh && v.opening_expiry
+          ? {
+              warehouseId: openingWh.id,
+              batchNumber: (v.opening_batch || `OPEN-${sku}`).toUpperCase(),
+              location: v.rack_location || "Receiving bay",
+              manufacturingDate: v.opening_mfg || todayStr(),
+              expiryDate: v.opening_expiry,
+              quantity: openingQty,
+              unitCost: v.opening_unit_cost ? parseFloat(v.opening_unit_cost) : cost,
+            }
+          : undefined;
+
       const item: InventoryItem = {
-        id: `prod-${stamp}${i}`,
+        id: `prod-${stamp}-${i}`,
         sku,
         name: v.name,
+        nameBn: v.name_bn || undefined,
         genericName: v.generic_name,
         brand: brand.name,
         category: cat.nameEn,
@@ -164,34 +417,53 @@ export function CsvImportModal({ onClose }: { onClose: () => void }) {
         strength: v.strength || undefined,
         baseUnit: v.base_unit,
         packUnit,
-        unitsPerPack: units,
+        unitsPerPack,
         packSizes,
         costPrice: cost,
         sellingPrice: sell,
         mrp,
-        reorderLevel: parseInt(v.reorder_level || "0", 10) || 0,
+        reorderLevel: v.reorder_level ? parseInt(v.reorder_level, 10) : 0,
+        minStockLevel: v.min_stock ? parseInt(v.min_stock, 10) : undefined,
+        maxStockLevel: v.max_stock ? parseInt(v.max_stock, 10) : undefined,
         avgDailySales: 0,
-        leadTimeDays: 3,
-        supplierId: suggestSupplier(brand.name, suppliers) ?? suppliers[0]?.id ?? "",
+        leadTimeDays: v.lead_time_days ? parseInt(v.lead_time_days, 10) : 3,
+        supplierId: matchedSupplier?.id ?? "", // "" = In-house / no supplier
+        defaultWarehouseId: matchedWarehouse?.id ?? undefined,
+        defaultLocation: v.rack_location || undefined,
         isColdChain: cold,
-        storageCondition: cold ? STORAGE_CONDITIONS[2] : STORAGE_CONDITIONS[0],
+        isControlled: yes(v.controlled),
+        isPrescriptionRequired: yes(v.rx_required),
+        storageCondition: v.storage_condition || (cold ? STORAGE_CONDITIONS[2] : STORAGE_CONDITIONS[0]),
+        description: v.description || undefined,
         isActive: active,
         status: active ? "ACTIVE" : "DRAFT",
         barcode: v.barcode || undefined,
         dgdaRegNo: v.dgda_reg_no || undefined,
-        isPrescriptionRequired: yes(v.rx_required),
-        vatPct: 0,
-        maxDiscountPct: 5,
-        minOrderQty: 1,
+        vatPct: v.vat_pct ? parseFloat(v.vat_pct) : 0,
+        maxDiscountPct: v.max_discount_pct ? parseFloat(v.max_discount_pct) : 0,
+        minOrderQty: v.min_order_qty ? Math.max(1, parseInt(v.min_order_qty, 10)) : 1,
         visibleTo: [...ALL_CUSTOMER_TYPES],
-        defaultWarehouseId: "wh-01",
         createdAt: new Date().toISOString(),
       };
-      addItem(item);
-    });
-    logAudit("PRODUCTS_IMPORTED", "CATALOG", `${valid.length} products imported from CSV (${rows.length - valid.length} rows skipped).`);
-    notify(`${valid.length} ${valid.length === 1 ? "product" : "products"} imported.`);
-    onClose();
+
+      const saved = await addItem(item, opening);
+      if (saved) savedCount++;
+      else failedCount++;
+    }
+
+    setImporting(false);
+    logAudit(
+      "PRODUCTS_IMPORTED",
+      "CATALOG",
+      `${savedCount} products imported from CSV (${failedCount} failed, ${rows.length - valid.length} skipped).`
+    );
+    notify(
+      failedCount > 0
+        ? `${savedCount} imported, ${failedCount} failed.`
+        : `${savedCount} ${savedCount === 1 ? "product" : "products"} imported to database.`,
+      failedCount > 0 ? "warning" : "success"
+    );
+    if (savedCount > 0) onClose();
   };
 
   const onFile = async (file: File | undefined) => {
@@ -203,8 +475,12 @@ export function CsvImportModal({ onClose }: { onClose: () => void }) {
   return (
     <Modal
       title="Import products from CSV"
-      subtitle={step === "paste" ? "Demo: paste rows or pick a .csv file, check the preview, then import." : `${rows.length} rows read`}
-      onClose={onClose}
+      subtitle={
+        step === "paste"
+          ? "Download the template, fill products (leave supplier blank for in-house stock), then upload or paste."
+          : `${rows.length} rows read`
+      }
+      onClose={importing ? () => {} : onClose}
       size="xl"
       footer={
         step === "paste" ? (
@@ -218,12 +494,12 @@ export function CsvImportModal({ onClose }: { onClose: () => void }) {
           </>
         ) : (
           <>
-            <button onClick={() => setStep("paste")} className={btn.secondary}>
+            <button onClick={() => setStep("paste")} disabled={importing} className={btn.secondary}>
               Back
             </button>
-            <button onClick={runImport} disabled={valid.length === 0} className={btn.primary}>
-              <Upload className="size-4" aria-hidden />
-              Import {valid.length} {valid.length === 1 ? "product" : "products"}
+            <button onClick={() => void runImport()} disabled={valid.length === 0 || importing} className={btn.primary}>
+              {importing ? <Loader2 className="size-4 animate-spin" aria-hidden /> : <Upload className="size-4" aria-hidden />}
+              {importing ? "Importing…" : `Import ${valid.length} ${valid.length === 1 ? "product" : "products"}`}
             </button>
           </>
         )
@@ -232,17 +508,28 @@ export function CsvImportModal({ onClose }: { onClose: () => void }) {
       {step === "paste" ? (
         <div className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <p className="text-sm font-medium text-apptext-primary">Template columns</p>
+            <p className="text-sm font-medium text-apptext-primary">Template columns ({COLUMNS.length})</p>
             <div className="flex flex-wrap gap-2">
-              <button onClick={() => downloadCsv("catalog-import-template.csv", SAMPLE.slice(0, 2))} className={btn.small}>
+              <button onClick={() => downloadCsv("catalog-import-template.csv", sampleRows)} className={btn.small}>
                 <Download className="size-3.5" aria-hidden />
                 Download template
               </button>
-              <button onClick={() => setText(SAMPLE.map((r) => r.join(",")).join("\n"))} className={btn.small}>
+              <button onClick={downloadMasterList} className={btn.small}>
+                <Download className="size-3.5" aria-hidden />
+                Master list (brands/categories)
+              </button>
+              <button onClick={() => setText(toCsv(sampleRows))} className={btn.small}>
                 Load sample rows
               </button>
             </div>
           </div>
+
+          <p className="rounded-lg border border-sky-200 bg-sky-50 px-3 py-2 text-xs text-sky-900">
+            <strong>In-house stock (no supplier):</strong> leave the <code className="font-mono font-semibold">supplier</code> column blank (or type{" "}
+            <code className="font-mono">in-house</code>). To add starting stock right away, fill <code className="font-mono">opening_qty</code> and{" "}
+            <code className="font-mono">opening_expiry</code> (optional <code className="font-mono">warehouse</code> — uses primary warehouse if blank).
+          </p>
+
           <div className="max-h-56 overflow-auto rounded-lg border border-slate-200">
             <table className="w-full text-left text-xs">
               <thead className="sticky top-0 bg-surface text-apptext-secondary">
@@ -255,7 +542,7 @@ export function CsvImportModal({ onClose }: { onClose: () => void }) {
               <tbody className="divide-y divide-slate-100">
                 {COLUMNS.map((c) => (
                   <tr key={c.key}>
-                    <td className="px-3 py-1.5 font-mono text-apptext-primary">
+                    <td className="whitespace-nowrap px-3 py-1.5 font-mono text-apptext-primary">
                       {c.key}
                       {c.required && <span className="text-rose-600"> *</span>}
                     </td>
@@ -266,13 +553,14 @@ export function CsvImportModal({ onClose }: { onClose: () => void }) {
               </tbody>
             </table>
           </div>
+
           <div>
             <label htmlFor="csv-paste" className="mb-1.5 block text-sm font-medium text-apptext-primary">
               Paste CSV (first row is the header)
             </label>
             <textarea
               id="csv-paste"
-              rows={7}
+              rows={6}
               value={text}
               onChange={(e) => setText(e.target.value)}
               placeholder={COLUMNS.map((c) => c.key).join(",")}
@@ -282,7 +570,7 @@ export function CsvImportModal({ onClose }: { onClose: () => void }) {
           <label className={cn(btn.secondary, "cursor-pointer")}>
             <FileUp className="size-4" aria-hidden />
             Choose .csv file
-            <input type="file" accept=".csv,text/csv" className="sr-only" onChange={(e) => onFile(e.target.files?.[0])} />
+            <input type="file" accept=".csv,text/csv" className="sr-only" onChange={(e) => void onFile(e.target.files?.[0])} />
           </label>
         </div>
       ) : rows.length === 0 ? (
@@ -302,12 +590,13 @@ export function CsvImportModal({ onClose }: { onClose: () => void }) {
             )}
           </div>
           <div className="overflow-x-auto rounded-lg border border-slate-200">
-            <table className="w-full min-w-[720px] text-left text-sm">
+            <table className="w-full min-w-[820px] text-left text-sm">
               <thead className="bg-surface text-xs font-medium text-apptext-secondary">
                 <tr>
                   <th className="px-3 py-2">Row</th>
                   <th className="px-3 py-2">Product</th>
                   <th className="px-3 py-2">Brand · category</th>
+                  <th className="px-3 py-2">Stock source</th>
                   <th className="px-3 py-2 text-right">Pack price</th>
                   <th className="px-3 py-2">Result</th>
                 </tr>
@@ -316,8 +605,10 @@ export function CsvImportModal({ onClose }: { onClose: () => void }) {
                 {rows.map((r) => {
                   const ladder = parseLevels(r.values.pack_levels ?? "") ?? [];
                   const pick = ladder.find((l) => l.name.toLowerCase() === (r.values.pack_unit ?? "").toLowerCase()) ?? ladder[ladder.length - 1];
-                  const units = pick?.factor ?? Math.max(1, parseInt(r.values.units_per_pack || "1", 10) || 1);
+                  const unitsPer = pick?.factor ?? Math.max(1, parseInt(r.values.units_per_pack || "1", 10) || 1);
                   const sell = parseFloat(r.values.selling_price);
+                  const matchedSup = findSupplier(r.values.supplier ?? "");
+                  const openQty = parseInt(r.values.opening_qty || "0", 10) || 0;
                   return (
                     <tr key={r.line} className={cn(r.errors.length > 0 && "bg-rose-50/40")}>
                       <td className="px-3 py-2 tabular-nums text-slate-500">{r.line}</td>
@@ -326,10 +617,25 @@ export function CsvImportModal({ onClose }: { onClose: () => void }) {
                         <p className="text-xs text-apptext-secondary">{r.values.generic_name}</p>
                       </td>
                       <td className="px-3 py-2 text-xs text-apptext-secondary">
-                        {r.values.brand} · {r.values.category}
+                        <p>{r.values.brand}</p>
+                        <p>{r.values.category}</p>
+                      </td>
+                      <td className="px-3 py-2 text-xs">
+                        {matchedSup ? (
+                          <span className="text-apptext-primary">{matchedSup.name}</span>
+                        ) : (
+                          <Badge className="border-sky-200 bg-sky-50 text-sky-800">In-house</Badge>
+                        )}
+                        {openQty > 0 && (
+                          <p className="mt-1 tabular-nums text-emerald-700">
+                            +{openQty.toLocaleString("en-US")} {r.values.base_unit}
+                            {r.values.opening_expiry ? ` · exp ${r.values.opening_expiry}` : ""}
+                          </p>
+                        )}
+                        {r.values.warehouse && <p className="text-slate-500">{r.values.warehouse}</p>}
                       </td>
                       <td className="px-3 py-2 text-right tabular-nums">
-                        {sell > 0 ? formatCurrency(round2(sell * units)) : "—"}
+                        {sell > 0 ? formatCurrency(round2(sell * unitsPer)) : "—"}
                         {r.values.pack_unit && <span className="block text-xs text-slate-500">per {r.values.pack_unit}</span>}
                         {ladder.length > 0 && (
                           <span className="block text-[11px] text-slate-400">
