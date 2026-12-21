@@ -1,7 +1,7 @@
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
-
+ 
 :root {
   --brand-primary: #073783;
   --brand-blue: #0799E6;
