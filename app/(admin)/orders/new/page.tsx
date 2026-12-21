@@ -10,6 +10,7 @@ import {
   Minus,
   PackagePlus,
   Plus,
+  RotateCcw,
   ShieldAlert,
   Snowflake,
   Store,
@@ -24,8 +25,10 @@ import { buildOrderLine, isClosedStatus, orderTotals } from "@/lib/orders";
 import { packLabel } from "@/lib/inventory";
 import { UnitLevel, defaultSaleLevel, formatQty, pluralUnit, qtyText, sellableLevels, unitLevels } from "@/lib/units";
 import { UnitSelect } from "@/components/units";
-import { TierQuote, quoteTier, tierRangeLabel, tierTable } from "@/lib/pricing";
+import { TierQuote, quoteTier, tierDiscountPct, tierRangeLabel, tierTable } from "@/lib/pricing";
 import { useDeliveryRulesQuery } from "@/lib/api/ordersApi";
+import { useSettingsQuery, useUpdateSettingSectionMutation } from "@/lib/api/adminApi";
+import { apiErrorMessage } from "@/lib/api/types";
 import { useAppStore } from "@/lib/store/AppStore";
 import { useInventory } from "@/components/inventory/InventoryProvider";
 import { AccessDenied } from "@/components/auth";
@@ -44,6 +47,8 @@ interface DraftLine {
   /** Unit of the product's ladder (lib/units.ts). */
   levelId: string;
   manualDiscount: number;
+  /** Optional manual override when a quantity pricing tier is active. null = follow tier. */
+  discountOverride: number | null;
 }
 
 /** Stock of one product in base units (shared by every line of it). */
@@ -60,6 +65,30 @@ const COLD_CHAIN_SURCHARGE = 50;
 const DEFAULT_MAX_DISCOUNT = 10;
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
+
+interface DiscountSlab {
+  minQty: number;
+  maxQty: number | null;
+  discountPct: number;
+}
+
+const EXAMPLE_DISCOUNT_SLABS: DiscountSlab[] = [
+  { minQty: 1, maxQty: 100, discountPct: 0 },
+  { minQty: 101, maxQty: 500, discountPct: 5 },
+  { minQty: 501, maxQty: 1000, discountPct: 15 },
+];
+
+function matchSlab(slabs: DiscountSlab[], qty: number): DiscountSlab | undefined {
+  return [...slabs]
+    .sort((a, b) => a.minQty - b.minQty)
+    .find((s) => qty >= s.minQty && (s.maxQty === null || qty <= s.maxQty));
+}
+
+function slabRangeLabel(s: DiscountSlab, unitName: string): string {
+  const range =
+    s.maxQty === null ? `${s.minQty}+` : s.minQty === s.maxQty ? `${s.minQty}` : `${s.minQty}–${s.maxQty}`;
+  return `${range} ${pluralUnit(unitName, s.maxQty ?? 2)}`;
+}
 
 const VERIFICATION_META: Record<Customer["verificationStatus"], { label: string; badge: string }> = {
   APPROVED: { label: "KYC approved", badge: "bg-emerald-50 text-emerald-700 border-emerald-200" },
@@ -83,7 +112,55 @@ export default function NewOrderPage() {
   const router = useRouter();
   const { customers, orders, settings, can, createOrder, notify } = useAppStore();
   const zoneRules = useDeliveryRulesQuery().data ?? [];
+  const serverSettingsQ = useSettingsQuery(undefined, { skip: !can("settings", "view") });
+  const [saveSettingSection, { isLoading: savingSlabs }] = useUpdateSettingSectionMutation();
   const { items, itemById, stockByItem } = useInventory();
+
+  const savedDiscounts = serverSettingsQ.data?.discounts ?? settings.discounts;
+  const [slabsEnabled, setSlabsEnabled] = useState(false);
+  const [discountSlabs, setDiscountSlabs] = useState<DiscountSlab[]>([]);
+  const [slabsDirty, setSlabsDirty] = useState(false);
+  const [slabsEditorOpen, setSlabsEditorOpen] = useState(false);
+  const [slabsSynced, setSlabsSynced] = useState(false);
+
+  React.useEffect(() => {
+    if (slabsSynced || !savedDiscounts) return;
+    setSlabsEnabled(Boolean(savedDiscounts.enabled));
+    setDiscountSlabs(Array.isArray(savedDiscounts.slabs) ? savedDiscounts.slabs : []);
+    setSlabsSynced(true);
+  }, [savedDiscounts, slabsSynced]);
+
+  const activeGlobalSlabs = useMemo(
+    () =>
+      slabsEnabled
+        ? [...discountSlabs]
+            .filter((s) => s.minQty >= 1 && Number.isFinite(s.discountPct))
+            .sort((a, b) => a.minQty - b.minQty)
+        : [],
+    [slabsEnabled, discountSlabs]
+  );
+
+  const persistDiscountSlabs = async () => {
+    const cleaned = [...discountSlabs]
+      .filter((s) => s.minQty >= 1)
+      .map((s) => ({
+        minQty: Math.floor(s.minQty),
+        maxQty: s.maxQty === null || !Number.isFinite(s.maxQty) ? null : Math.floor(s.maxQty),
+        discountPct: Math.min(100, Math.max(0, Number(s.discountPct) || 0)),
+      }))
+      .sort((a, b) => a.minQty - b.minQty);
+    setDiscountSlabs(cleaned);
+    try {
+      await saveSettingSection({
+        section: "discounts",
+        value: { enabled: slabsEnabled, slabs: cleaned },
+      }).unwrap();
+      setSlabsDirty(false);
+      notify("Quantity discount rules saved.");
+    } catch (err) {
+      notify(apiErrorMessage(err, "Could not save discount rules."), "warning");
+    }
+  };
 
   const [customerId, setCustomerId] = useState<string | null>(null);
   const [customerQuery, setCustomerQuery] = useState("");
@@ -216,6 +293,7 @@ export default function NewOrderPage() {
           levelId,
           packs: isDefault ? Math.max(1, item.minOrderQty ?? 1) : 1,
           manualDiscount: 0,
+          discountOverride: null,
         },
       ];
     });
@@ -249,9 +327,43 @@ export default function NewOrderPage() {
       const quote = quoteTier(item, level, qty, inheritBase[item.id] ?? 0);
       const tier = quote.tier;
       const maxDisc = item.maxDiscountPct ?? DEFAULT_MAX_DISCOUNT;
-      const discountPct = tier ? quote.discountPct : Math.min(Math.max(0, l.manualDiscount || 0), maxDisc);
+      const matchedGlobalSlab =
+        !tier && activeGlobalSlabs.length > 0 ? matchSlab(activeGlobalSlabs, qty) : undefined;
+      const autoSource: "PRODUCT" | "GLOBAL" | null = tier
+        ? "PRODUCT"
+        : matchedGlobalSlab
+          ? "GLOBAL"
+          : null;
+      const autoDiscountPct = tier
+        ? quote.discountPct
+        : matchedGlobalSlab
+          ? matchedGlobalSlab.discountPct
+          : 0;
+      const isOverridden = l.discountOverride !== null && l.discountOverride !== undefined;
+      const discountPct = isOverridden
+        ? Math.min(Math.max(0, l.discountOverride!), 100)
+        : autoSource
+          ? autoDiscountPct
+          : Math.min(Math.max(0, l.manualDiscount || 0), 100);
       const line = buildOrderLine(l.key, item, qty, discountPct, undefined, level.id);
-      return { draft: l, item, level, sale, units: sellableLevels(item), quote, tier, maxDisc, discountPct, line, stock: baseStock(item) };
+      return {
+        draft: l,
+        item,
+        level,
+        sale,
+        units: sellableLevels(item),
+        quote,
+        tier,
+        maxDisc,
+        discountPct,
+        isOverridden,
+        autoSource,
+        autoDiscountPct,
+        matchedGlobalSlab,
+        globalSlabs: activeGlobalSlabs,
+        line,
+        stock: baseStock(item),
+      };
     });
 
   const requiresCold = priced.some((p) => p.item.isColdChain);
@@ -518,12 +630,197 @@ export default function NewOrderPage() {
                       p={p}
                       onPacks={(n) => patchLine(p.draft.key, { packs: n })}
                       onUnit={(id) => changeUnit(p.draft.key, id)}
-                      onDiscount={(n) => patchLine(p.draft.key, { manualDiscount: n })}
+                      onDiscount={(n) =>
+                        patchLine(
+                          p.draft.key,
+                          p.autoSource
+                            ? { discountOverride: n }
+                            : { manualDiscount: n, discountOverride: null }
+                        )
+                      }
+                      onResetDiscount={() => patchLine(p.draft.key, { discountOverride: null })}
                       onRemove={() => removeLine(p.draft.key)}
                     />
                   ))}
                 </ul>
               )}
+
+              {/* Quantity-based discount rules (applies to any unit: Piece / Tablet / Strip / Box) */}
+              <div className="rounded-xl border border-slate-200 bg-surface/60 p-3.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="flex items-center gap-1.5 text-sm font-semibold text-apptext-primary">
+                      <Tag className="size-4 text-brand-primary" aria-hidden />
+                      Quantity-based discount rules
+                    </p>
+                    <p className="text-xs text-apptext-secondary">
+                      {slabsEnabled && activeGlobalSlabs.length > 0
+                        ? `${activeGlobalSlabs.length} active slab(s) — applies automatically to any Piece, Tablet, Strip or Box order line unless the product has its own tiers.`
+                        : "Optional. Auto-apply discounts by quantity (e.g. 1–100: 0%, 101–500: 5%, 501–1000: 15%). You can always change any line manually."}
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Switch
+                      checked={slabsEnabled}
+                      onChange={(on) => {
+                        setSlabsEnabled(on);
+                        setSlabsDirty(true);
+                        if (on) {
+                          setSlabsEditorOpen(true);
+                          if (discountSlabs.length === 0) setDiscountSlabs(EXAMPLE_DISCOUNT_SLABS.map((s) => ({ ...s })));
+                        }
+                      }}
+                      label={slabsEnabled ? "On" : "Off"}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setSlabsEditorOpen((o) => !o)}
+                      className={btn.small}
+                    >
+                      {slabsEditorOpen ? "Hide rules" : "Configure slabs"}
+                    </button>
+                  </div>
+                </div>
+
+                {!slabsEditorOpen && slabsEnabled && activeGlobalSlabs.length > 0 && (
+                  <div className="mt-2.5 flex flex-wrap gap-1.5">
+                    {activeGlobalSlabs.map((s, idx) => (
+                      <span
+                        key={`${s.minQty}-${s.maxQty ?? "max"}-${idx}`}
+                        className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-white px-2 py-1 text-xs tabular-nums text-slate-700"
+                      >
+                        <span className="font-medium">
+                          {s.maxQty === null ? `${s.minQty}+` : `${s.minQty}–${s.maxQty}`}
+                        </span>
+                        <span className="text-slate-400">→</span>
+                        <span className="font-semibold text-emerald-700">{s.discountPct}% off</span>
+                      </span>
+                    ))}
+                  </div>
+                )}
+
+                {slabsEditorOpen && (
+                  <div className="mt-3 space-y-2.5 border-t border-slate-200 pt-3">
+                    {discountSlabs.length === 0 ? (
+                      <p className="text-xs text-apptext-secondary">
+                        No slabs yet. Load the example or add your own ranges below.
+                      </p>
+                    ) : (
+                      <div className="space-y-2">
+                        {discountSlabs.map((s, idx) => (
+                          <div key={idx} className="grid grid-cols-[1fr_1fr_1fr_auto] items-end gap-2">
+                            <Field label={idx === 0 ? "From qty" : "From"}>
+                              {(id) => (
+                                <input
+                                  id={id}
+                                  type="number"
+                                  min={1}
+                                  className={cn(inputClass, "tabular-nums")}
+                                  value={s.minQty}
+                                  onChange={(e) => {
+                                    const next = [...discountSlabs];
+                                    next[idx] = { ...next[idx], minQty: Math.max(1, Math.floor(Number(e.target.value) || 1)) };
+                                    setDiscountSlabs(next);
+                                    setSlabsDirty(true);
+                                  }}
+                                />
+                              )}
+                            </Field>
+                            <Field label={idx === 0 ? "To qty (blank = ∞)" : "To"}>
+                              {(id) => (
+                                <input
+                                  id={id}
+                                  type="number"
+                                  min={1}
+                                  placeholder="∞"
+                                  className={cn(inputClass, "tabular-nums")}
+                                  value={s.maxQty ?? ""}
+                                  onChange={(e) => {
+                                    const next = [...discountSlabs];
+                                    const v = e.target.value.trim();
+                                    next[idx] = { ...next[idx], maxQty: v === "" ? null : Math.max(1, Math.floor(Number(v) || 1)) };
+                                    setDiscountSlabs(next);
+                                    setSlabsDirty(true);
+                                  }}
+                                />
+                              )}
+                            </Field>
+                            <Field label={idx === 0 ? "Discount %" : "%"}>
+                              {(id) => (
+                                <input
+                                  id={id}
+                                  type="number"
+                                  min={0}
+                                  max={100}
+                                  step={0.5}
+                                  className={cn(inputClass, "tabular-nums")}
+                                  value={s.discountPct}
+                                  onChange={(e) => {
+                                    const next = [...discountSlabs];
+                                    next[idx] = { ...next[idx], discountPct: Math.min(100, Math.max(0, Number(e.target.value) || 0)) };
+                                    setDiscountSlabs(next);
+                                    setSlabsDirty(true);
+                                  }}
+                                />
+                              )}
+                            </Field>
+                            <button
+                              type="button"
+                              aria-label="Remove slab"
+                              onClick={() => {
+                                setDiscountSlabs((prev) => prev.filter((_, i) => i !== idx));
+                                setSlabsDirty(true);
+                              }}
+                              className="rounded-lg p-2 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                            >
+                              <Trash2 className="size-4" />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    <div className="flex flex-wrap items-center gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const lastMax = discountSlabs[discountSlabs.length - 1]?.maxQty ?? 0;
+                          setDiscountSlabs((prev) => [
+                            ...prev,
+                            { minQty: lastMax + 1, maxQty: lastMax + 500, discountPct: 0 },
+                          ]);
+                          setSlabsDirty(true);
+                        }}
+                        className={btn.small}
+                      >
+                        <Plus className="size-3.5" aria-hidden />
+                        Add slab
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDiscountSlabs(EXAMPLE_DISCOUNT_SLABS.map((s) => ({ ...s })));
+                          setSlabsEnabled(true);
+                          setSlabsDirty(true);
+                        }}
+                        className={btn.small}
+                      >
+                        Load example (1–100 / 101–500 / 501–1000)
+                      </button>
+                      {can("settings", "edit") && (
+                        <button
+                          type="button"
+                          onClick={() => void persistDiscountSlabs()}
+                          disabled={savingSlabs || !slabsDirty}
+                          className={cn(btn.primary, "ml-auto py-1.5 text-xs")}
+                        >
+                          {savingSlabs ? "Saving…" : slabsDirty ? "Save rules" : "Saved"}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
             </div>
           </Card>
 
@@ -885,6 +1182,11 @@ interface PricedLine {
   tier?: QuantityPricingTier;
   maxDisc: number;
   discountPct: number;
+  isOverridden: boolean;
+  autoSource: "PRODUCT" | "GLOBAL" | null;
+  autoDiscountPct: number;
+  matchedGlobalSlab?: DiscountSlab;
+  globalSlabs: DiscountSlab[];
   line: ReturnType<typeof buildOrderLine>;
   stock: BaseStock;
 }
@@ -894,12 +1196,14 @@ function LineEditor({
   onPacks,
   onUnit,
   onDiscount,
+  onResetDiscount,
   onRemove,
 }: {
   p: PricedLine;
   onPacks: (n: number) => void;
   onUnit: (levelId: string) => void;
   onDiscount: (n: number) => void;
+  onResetDiscount: () => void;
   onRemove: () => void;
 }) {
   const { item, line, stock, tier, level, sale } = p;
@@ -913,10 +1217,12 @@ function LineEditor({
   const maxHere = Math.max(0, Math.floor((stock.sellable - otherLinesBase) / level.factor));
   const saleEquivalent = lineBase / sale.factor;
   const belowMin = level.id === sale.id && item.minOrderQty !== undefined && line.quantity < item.minOrderQty;
-  const capped = !tier && p.draft.manualDiscount > p.maxDisc;
+  const aboveMax = p.discountPct > p.maxDisc && p.maxDisc > 0;
   const { table, next } = p.quote;
   const countName = table.countUnit.name;
   const ownPackTiers = table.countUnit.id === level.id && level.id !== sale.id;
+  const hasProductTiers = table.tiers.length > 0;
+  const hasGlobalSlabs = !hasProductTiers && p.globalSlabs.length > 0;
 
   const unitCost = round2(item.costPrice * level.factor);
   const unitSale = round2(line.unitPrice * (1 - p.discountPct / 100));
@@ -1001,36 +1307,55 @@ function LineEditor({
         </div>
 
         <div className="col-span-2 sm:col-span-1">
-          {tier ? (
-            <>
-              <span className="mb-1.5 block text-xs font-medium text-apptext-secondary">
-                {ownPackTiers ? `${unit} price tier` : level.id === sale.id ? "Price tier" : `${sale.name} tier (by ${base.toLowerCase()}s)`}
-              </span>
-              <p className="flex items-center gap-1.5 py-2 text-sm text-emerald-700">
-                <Tag className="size-3.5 shrink-0" aria-hidden />
-                <span>
-                  {tierRangeLabel(tier, countName).toLowerCase()}: {p.discountPct > 0 ? `${p.discountPct}% off` : "list price"}
-                  <span className="text-apptext-secondary"> · {formatCurrency(unitSale)}/{unit.toLowerCase()}</span>
-                </span>
-              </p>
-            </>
-          ) : (
-            <Field label={`Discount % (max ${p.maxDisc}%)`} error={capped ? `Capped at ${p.maxDisc}%` : undefined}>
-              {(id) => (
+          <Field
+            label={
+              p.autoSource
+                ? p.isOverridden
+                  ? `Discount % (custom · auto ${p.autoDiscountPct}%)`
+                  : `Discount % (auto: ${p.autoDiscountPct}%)`
+                : "Discount % (optional)"
+            }
+            error={aboveMax ? `Above product limit (${p.maxDisc}%) — allowed for admin` : undefined}
+          >
+            {(id) => (
+              <div className="flex flex-wrap items-center gap-1.5">
                 <input
                   id={id}
                   type="number"
                   min={0}
-                  max={p.maxDisc}
+                  max={100}
                   step={0.5}
                   inputMode="decimal"
-                  className={cn(inputClass, "tabular-nums sm:max-w-[8rem]")}
-                  value={p.draft.manualDiscount}
-                  onChange={(e) => onDiscount(Math.max(0, Number(e.target.value)))}
+                  className={cn(
+                    inputClass,
+                    "tabular-nums sm:max-w-[7rem]",
+                    p.isOverridden && p.autoSource && "border-amber-400 bg-amber-50/40"
+                  )}
+                  value={p.discountPct}
+                  onChange={(e) => {
+                    const raw = e.target.value;
+                    if (raw === "") {
+                      if (p.autoSource) onResetDiscount();
+                      else onDiscount(0);
+                    } else {
+                      onDiscount(Math.min(100, Math.max(0, Number(raw) || 0)));
+                    }
+                  }}
                 />
-              )}
-            </Field>
-          )}
+                {p.isOverridden && p.autoSource && (
+                  <button
+                    type="button"
+                    onClick={onResetDiscount}
+                    title={`Reset to auto discount (${p.autoDiscountPct}%)`}
+                    className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1.5 text-xs font-medium text-brand-primary hover:bg-brand-light/50"
+                  >
+                    <RotateCcw className="size-3" aria-hidden />
+                    Use {p.autoDiscountPct}%
+                  </button>
+                )}
+              </div>
+            )}
+          </Field>
         </div>
 
         <div className="col-span-2 text-right sm:col-span-1">
@@ -1076,6 +1401,93 @@ function LineEditor({
           </span>
         )}
       </div>
+
+      {/* Quantity-based discount slabs (product tiers OR global rules — click any slab to jump to its min qty) */}
+      {(hasProductTiers || hasGlobalSlabs) && (
+        <div className="mt-2.5 rounded-lg border border-emerald-200/70 bg-emerald-50/40 px-3 py-2">
+          <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="flex items-center gap-1.5 font-medium text-emerald-900">
+              <Tag className="size-3.5 text-emerald-700" aria-hidden />
+              Quantity discount slabs ({hasProductTiers ? (ownPackTiers ? unit : countName) : `${unit} · global rule`})
+            </span>
+            {p.isOverridden && p.autoSource ? (
+              <span className="font-medium text-amber-700">
+                Manual override: {p.discountPct}% (slab was {p.autoDiscountPct}%)
+              </span>
+            ) : p.autoSource === "PRODUCT" && tier ? (
+              <span className="text-emerald-700">
+                Active: {tierRangeLabel(tier, countName)} → {p.discountPct}% off
+              </span>
+            ) : p.autoSource === "GLOBAL" && p.matchedGlobalSlab ? (
+              <span className="text-emerald-700">
+                Active: {slabRangeLabel(p.matchedGlobalSlab, unit)} → {p.discountPct}% off
+              </span>
+            ) : (
+              <span className="text-apptext-secondary">Below first discount slab</span>
+            )}
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            {hasProductTiers
+              ? table.tiers.map((t, idx) => {
+                  const disc = tierDiscountPct(t, table.listPrice);
+                  const isActive =
+                    tier !== undefined &&
+                    t.minQuantity === tier.minQuantity &&
+                    t.maxQuantity === tier.maxQuantity;
+                  const targetQty =
+                    ownPackTiers || level.id === sale.id
+                      ? t.minQuantity
+                      : Math.max(1, Math.ceil((t.minQuantity * table.countUnit.factor) / level.factor));
+                  return (
+                    <button
+                      key={`${t.minQuantity}-${t.maxQuantity ?? "max"}-${idx}`}
+                      type="button"
+                      onClick={() => onPacks(targetQty)}
+                      title={`Click to set quantity to ${targetQty} ${pluralUnit(unit, targetQty).toLowerCase()}`}
+                      className={cn(
+                        "inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-xs tabular-nums transition",
+                        isActive
+                          ? "border-emerald-500 bg-emerald-600 font-semibold text-white shadow-sm"
+                          : "border-emerald-200 bg-white text-slate-700 hover:border-emerald-400 hover:bg-emerald-50"
+                      )}
+                    >
+                      <span>{tierRangeLabel(t, countName)}</span>
+                      <span className={isActive ? "text-emerald-100" : "text-slate-400"}>→</span>
+                      <span className={cn("font-semibold", isActive ? "text-white" : disc > 0 ? "text-emerald-700" : "text-slate-500")}>
+                        {disc}% off
+                      </span>
+                    </button>
+                  );
+                })
+              : p.globalSlabs.map((s, idx) => {
+                  const isActive =
+                    p.matchedGlobalSlab !== undefined &&
+                    s.minQty === p.matchedGlobalSlab.minQty &&
+                    s.maxQty === p.matchedGlobalSlab.maxQty;
+                  return (
+                    <button
+                      key={`g-${s.minQty}-${s.maxQty ?? "max"}-${idx}`}
+                      type="button"
+                      onClick={() => onPacks(s.minQty)}
+                      title={`Click to set quantity to ${s.minQty} ${pluralUnit(unit, s.minQty).toLowerCase()}`}
+                      className={cn(
+                        "inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-xs tabular-nums transition",
+                        isActive
+                          ? "border-emerald-500 bg-emerald-600 font-semibold text-white shadow-sm"
+                          : "border-emerald-200 bg-white text-slate-700 hover:border-emerald-400 hover:bg-emerald-50"
+                      )}
+                    >
+                      <span>{slabRangeLabel(s, unit)}</span>
+                      <span className={isActive ? "text-emerald-100" : "text-slate-400"}>→</span>
+                      <span className={cn("font-semibold", isActive ? "text-white" : s.discountPct > 0 ? "text-emerald-700" : "text-slate-500")}>
+                        {s.discountPct}% off
+                      </span>
+                    </button>
+                  );
+                })}
+          </div>
+        </div>
+      )}
 
       {/* Cost / Sale / Profit breakdown */}
       <dl className="mt-2.5 grid grid-cols-3 gap-2 rounded-lg bg-surface px-3 py-2 text-xs">

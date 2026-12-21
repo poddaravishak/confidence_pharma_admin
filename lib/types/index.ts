@@ -873,4 +873,8 @@ export interface AppSettings {
     enforceTwoFactorForAdmins: boolean;
     passwordMinLength: number;
   };
+  discounts?: {
+    enabled: boolean;
+    slabs: { minQty: number; maxQty: number | null; discountPct: number }[];
+  };
 }

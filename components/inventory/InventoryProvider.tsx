@@ -876,6 +876,41 @@ export function InventoryProvider({ children }: { children: React.ReactNode }) {
           })()
         : undefined;
 
+      const defaultMult = Math.max(1, Math.round(item.unitsPerPack || 1));
+      const tiersPayload: Array<{
+        multiplierToBase: number | null;
+        minQuantity: number;
+        maxQuantity: number | null;
+        unitPrice: number;
+        discountPct: number;
+      }> = [];
+      for (const t of item.pricingTiers ?? []) {
+        if (t.minQuantity >= 1) {
+          tiersPayload.push({
+            multiplierToBase: packSizesPayload ? defaultMult : null,
+            minQuantity: Math.floor(t.minQuantity),
+            maxQuantity: t.maxQuantity === null ? null : Math.floor(t.maxQuantity),
+            unitPrice: t.unitPrice,
+            discountPct: t.discountPct,
+          });
+        }
+      }
+      for (const ps of item.packSizes ?? []) {
+        if (ps.isDefault && (item.pricingTiers?.length ?? 0) > 0) continue;
+        const mult = Math.max(1, Math.round(ps.multiplierToBase || 1));
+        for (const t of ps.pricingTiers ?? []) {
+          if (t.minQuantity >= 1) {
+            tiersPayload.push({
+              multiplierToBase: mult,
+              minQuantity: Math.floor(t.minQuantity),
+              maxQuantity: t.maxQuantity === null ? null : Math.floor(t.maxQuantity),
+              unitPrice: t.unitPrice,
+              discountPct: t.discountPct,
+            });
+          }
+        }
+      }
+
       return createProductMut({
         categoryId: category?.id,
         subcategoryId: subcategory?.id,
@@ -913,6 +948,7 @@ export function InventoryProvider({ children }: { children: React.ReactNode }) {
         defaultWarehouseId: item.defaultWarehouseId && isUuid(item.defaultWarehouseId) ? item.defaultWarehouseId : null,
         defaultLocation: item.defaultLocation || null,
         ...(packSizesPayload ? { packSizes: packSizesPayload } : {}),
+        ...(tiersPayload.length > 0 ? { quantityPricingTiers: tiersPayload } : {}),
         openingStock: opening && isUuid(opening.warehouseId) ? opening : undefined,
       })
         .unwrap()
@@ -934,8 +970,107 @@ export function InventoryProvider({ children }: { children: React.ReactNode }) {
   };
 
   const updateItem: InventoryContextValue["updateItem"] = (id, patch) => {
+    const current = itemById[id];
+    const merged = current ? { ...current, ...patch } : undefined;
     setItems((prev) => prev.map((i) => (i.id === id ? { ...i, ...patch } : i)));
     if (hasToken && isUuid(id)) {
+      const shouldSendTiers = merged && (patch.pricingTiers !== undefined || patch.packSizes !== undefined);
+      const shouldSendPacks = merged && patch.packSizes !== undefined;
+
+      const packsPayload = shouldSendPacks
+        ? (() => {
+            const seenMult = new Set<number>([1]);
+            const extraPacks = (merged.packSizes ?? [])
+              .filter((p) => p.multiplierToBase > 1 && !seenMult.has(Math.round(p.multiplierToBase)))
+              .sort((a, b) => a.multiplierToBase - b.multiplierToBase)
+              .map((p, idx) => {
+                const mult = Math.round(p.multiplierToBase);
+                seenMult.add(mult);
+                return {
+                  packNameEn: p.packNameEn.slice(0, 50),
+                  packNameBn: (p.packNameBn || p.packNameEn).slice(0, 50),
+                  multiplierToBase: mult,
+                  packMrp: p.packMrp,
+                  packSellingPrice: p.packSellingPrice,
+                  isBase: false,
+                  isDefault: Boolean(p.isDefault),
+                  isSellable: p.isSellable !== false,
+                  isPurchaseUnit: Boolean(p.isPurchaseUnit),
+                  barcode: p.barcode?.trim() ? p.barcode.trim().slice(0, 14) : null,
+                  displayOrder: idx + 1,
+                };
+              });
+            const hasDefault = extraPacks.some((p) => p.isDefault);
+            const hasPurchase = extraPacks.some((p) => p.isPurchaseUnit);
+            let defaultAssigned = false;
+            let purchaseAssigned = false;
+            const normalizedExtras = extraPacks.map((p, idx) => {
+              const isDefault = p.isDefault && !defaultAssigned ? ((defaultAssigned = true), true) : false;
+              const isPurchaseUnit =
+                (p.isPurchaseUnit || (!hasPurchase && idx === extraPacks.length - 1)) && !purchaseAssigned
+                  ? ((purchaseAssigned = true), true)
+                  : false;
+              return { ...p, isDefault, isPurchaseUnit };
+            });
+            return [
+              {
+                packNameEn: merged.baseUnit.slice(0, 50),
+                packNameBn: (merged.baseUnit || "Unit").slice(0, 50),
+                multiplierToBase: 1,
+                packMrp: merged.mrp,
+                packSellingPrice: merged.sellingPrice,
+                isBase: true,
+                isDefault: !hasDefault,
+                isSellable: true,
+                isPurchaseUnit: false,
+                barcode: null,
+                displayOrder: 0,
+              },
+              ...normalizedExtras,
+            ];
+          })()
+        : undefined;
+
+      const tiersPayload = shouldSendTiers
+        ? (() => {
+            const out: Array<{
+              multiplierToBase: number | null;
+              minQuantity: number;
+              maxQuantity: number | null;
+              unitPrice: number;
+              discountPct: number;
+            }> = [];
+            const defaultMult = Math.max(1, Math.round(merged.unitsPerPack || 1));
+            for (const t of merged.pricingTiers ?? []) {
+              if (t.minQuantity >= 1) {
+                out.push({
+                  multiplierToBase: defaultMult,
+                  minQuantity: Math.floor(t.minQuantity),
+                  maxQuantity: t.maxQuantity === null ? null : Math.floor(t.maxQuantity),
+                  unitPrice: t.unitPrice,
+                  discountPct: t.discountPct,
+                });
+              }
+            }
+            for (const ps of merged.packSizes ?? []) {
+              if (ps.isDefault && (merged.pricingTiers?.length ?? 0) > 0) continue;
+              const mult = Math.max(1, Math.round(ps.multiplierToBase || 1));
+              for (const t of ps.pricingTiers ?? []) {
+                if (t.minQuantity >= 1) {
+                  out.push({
+                    multiplierToBase: mult,
+                    minQuantity: Math.floor(t.minQuantity),
+                    maxQuantity: t.maxQuantity === null ? null : Math.floor(t.maxQuantity),
+                    unitPrice: t.unitPrice,
+                    discountPct: t.discountPct,
+                  });
+                }
+              }
+            }
+            return out;
+          })()
+        : undefined;
+
       void updateProductMut({
         id,
         body: {
@@ -969,6 +1104,11 @@ export function InventoryProvider({ children }: { children: React.ReactNode }) {
           ...(patch.strength !== undefined ? { strength: patch.strength || null } : {}),
           ...(patch.dosageForm !== undefined ? { dosageForm: patch.dosageForm || null } : {}),
           ...(patch.dgdaRegNo !== undefined ? { dgdaRegNo: patch.dgdaRegNo || null } : {}),
+          ...(patch.baseUnit !== undefined ? { baseUnit: patch.baseUnit } : {}),
+          ...(patch.packUnit !== undefined ? { packUnit: patch.packUnit } : {}),
+          ...(patch.unitsPerPack !== undefined ? { unitsPerPack: patch.unitsPerPack } : {}),
+          ...(packsPayload ? { packSizes: packsPayload } : {}),
+          ...(tiersPayload !== undefined ? { quantityPricingTiers: tiersPayload } : {}),
         },
       })
         .unwrap()
