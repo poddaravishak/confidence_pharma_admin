@@ -25,7 +25,7 @@ export default function NotificationsPage() {
   const { draft, setDraft, dirty, save, discard, readOnly } = useSettingsDraft("notifications");
   const [open, setOpen] = useState<string | null>(draft[0]?.id ?? null);
 
-  const bkash = settings.payments.find((p) => p.id === "BKASH")?.accountRef ?? "01711-000001";
+  const bkash = settings.payments.find((p) => p.id === "BKASH")?.accountRef || "your bKash number";
   const SAMPLE: Record<string, string> = {
     customer: "Rahman Pharmacy",
     order_no: `${settings.invoice.orderPrefix}202611-0110`,

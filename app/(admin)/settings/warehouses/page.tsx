@@ -7,6 +7,7 @@ import { Info, MapPin, Pencil, Plus, ShieldAlert, Snowflake, Star, Trash2, UserR
 import { Warehouse } from "@/lib/types";
 import { useAppStore } from "@/lib/store/AppStore";
 import { useInventory } from "@/components/inventory/InventoryProvider";
+import { usePurchases } from "@/components/purchases/PurchaseProvider";
 import {
   useCreateWarehouseMutation,
   useDeleteWarehouseMutation,
@@ -44,7 +45,8 @@ function apiErrorMessage(err: unknown, fallback: string): string {
 }
 
 export default function WarehousesPage() {
-  const { warehouses, batches, notify: toast } = useInventory();
+  const { warehouses, batches, items, notify: toast } = useInventory();
+  const { purchaseOrders } = usePurchases();
   const { can, notify } = useAppStore();
   const readOnly = !can("settings", "edit");
 
@@ -73,6 +75,11 @@ export default function WarehousesPage() {
   }, [batches, addedRacks]);
 
   const batchCount = (whId: string) => batches.filter((b) => b.warehouseId === whId && b.availableQuantity > 0).length;
+  const productCount = (whId: string) =>
+    items.filter(
+      (i) => i.defaultWarehouseId === whId || batches.some((b) => b.itemId === i.id && b.warehouseId === whId && b.availableQuantity > 0)
+    ).length;
+  const poCount = (whId: string) => purchaseOrders.filter((p) => p.warehouseId === whId).length;
 
   const handleDelete = async (w: Warehouse) => {
     if (!window.confirm(`Delete warehouse "${w.name}"?`)) return;
@@ -166,14 +173,18 @@ export default function WarehousesPage() {
                   <div className="flex shrink-0 flex-col items-end gap-2">
                     <dl className="grid shrink-0 grid-cols-3 gap-2 text-center">
                       {[
-                        ["Racks", whRacks.length],
-                        ["Bins", bins],
-                        ["Live batches", batchCount(w.id)],
-                      ].map(([label, value]) => (
-                        <div key={label} className="rounded-lg bg-surface px-3 py-2">
+                        ["Products", productCount(w.id), `/catalog?warehouse=${w.id}`],
+                        ["Purchases", poCount(w.id), `/purchases?warehouse=${w.id}`],
+                        ["Live batches", batchCount(w.id), `/inventory?warehouse=${w.id}`],
+                      ].map(([label, value, href]) => (
+                        <Link
+                          key={label}
+                          href={String(href)}
+                          className="rounded-lg bg-surface px-3 py-2 transition hover:bg-brand-light/60"
+                        >
                           <dt className="text-xs text-apptext-secondary">{label}</dt>
                           <dd className="text-lg font-semibold tabular-nums text-apptext-primary">{value}</dd>
-                        </div>
+                        </Link>
                       ))}
                     </dl>
                     {!readOnly && (
@@ -202,7 +213,12 @@ export default function WarehousesPage() {
 
                 <div className="border-t border-slate-100 px-4 py-3 sm:px-5">
                   <div className="mb-2 flex items-center justify-between gap-2">
-                    <p className="text-sm font-medium text-apptext-primary">Rack locations</p>
+                    <p className="text-sm font-medium text-apptext-primary">
+                      Rack locations
+                      <span className="ml-2 text-xs font-normal text-apptext-secondary">
+                        {whRacks.length} {whRacks.length === 1 ? "rack" : "racks"} · {bins} {bins === 1 ? "bin" : "bins"}
+                      </span>
+                    </p>
                     {!readOnly && (
                       <button className={btn.small} onClick={() => setModal({ kind: "rack", warehouseId: w.id })}>
                         <Plus className="size-3.5" aria-hidden />

@@ -1552,7 +1552,7 @@ function InventorySection({
         <Field label={req("Lead time")} error={errorFor("leadTimeDays")} hint="Days from order to delivery.">
           {(id) => <NumberInput id={id} value={draft.leadTimeDays} onChange={(v) => set({ leadTimeDays: v })} suffix="days" invalid={!!errorFor("leadTimeDays")} />}
         </Field>
-        <Field label={req("Default warehouse")} error={errorFor("defaultWarehouseId")}>
+        <Field label="Warehouse" error={errorFor("defaultWarehouseId")} hint="Optional. Leave blank if not tied to one warehouse.">
           {(id) => (
             <FormSelect
               id={id}
@@ -1560,6 +1560,7 @@ function InventorySection({
               onChange={(e) => set({ defaultWarehouseId: e.target.value, openingWarehouseId: e.target.value })}
               className={cn(inputClass, errorFor("defaultWarehouseId") && errorRing)}
             >
+              <option value="">No specific warehouse (optional)</option>
               {warehouses.map((w) => (
                 <option key={w.id} value={w.id}>
                   {w.name}
@@ -1646,6 +1647,7 @@ function OpeningSection({
                   onChange={(e) => set({ openingWarehouseId: e.target.value })}
                   className={cn(inputClass, errorFor("openingWarehouseId") && errorRing)}
                 >
+                  <option value="">Select warehouse…</option>
                   {warehouses.map((w) => (
                     <option key={w.id} value={w.id}>
                       {w.name}

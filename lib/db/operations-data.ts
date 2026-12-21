@@ -748,9 +748,9 @@ export const defaultSettings: AppSettings = {
   },
   payments: [
     { id: "CASH", label: "Cash on delivery", enabled: true },
-    { id: "BKASH", label: "bKash Merchant", enabled: true, accountRef: "01711-000001" },
-    { id: "NAGAD", label: "Nagad Business", enabled: true, accountRef: "01711-000001" },
-    { id: "BANK", label: "Bank transfer (DBBL)", enabled: true, accountRef: "DBBL 104.110.55821" },
+    { id: "BKASH", label: "bKash", enabled: false, accountRef: "" },
+    { id: "NAGAD", label: "Nagad", enabled: false, accountRef: "" },
+    { id: "BANK", label: "Bank transfer", enabled: false, accountRef: "" },
     { id: "CREDIT", label: "Credit (due on account)", enabled: true },
   ],
   credit: { defaultCreditLimit: 50000, defaultTermsDays: 30, blockOverLimitOrders: true },

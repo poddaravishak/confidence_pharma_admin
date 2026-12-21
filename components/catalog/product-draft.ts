@@ -155,10 +155,10 @@ export function emptyDraft(keep?: Partial<ProductDraft>): ProductDraft {
     maxStock: "",
     supplierId: "",
     leadTimeDays: "3",
-    defaultWarehouseId: "wh-01",
+    defaultWarehouseId: "",
     defaultLocation: "",
     openingEnabled: false,
-    openingWarehouseId: "wh-01",
+    openingWarehouseId: "",
     openingBatch: "",
     openingMfg: "",
     openingExpiry: "",
@@ -238,9 +238,9 @@ export function draftFromItem(item: InventoryItem, barcodes: Record<string, stri
     maxStock: str(item.maxStockLevel),
     supplierId: item.supplierId,
     leadTimeDays: str(item.leadTimeDays),
-    defaultWarehouseId: item.defaultWarehouseId ?? "wh-01",
+    defaultWarehouseId: item.defaultWarehouseId ?? "",
     defaultLocation: item.defaultLocation ?? "",
-    openingWarehouseId: item.defaultWarehouseId ?? "wh-01",
+    openingWarehouseId: item.defaultWarehouseId ?? "",
     openingLevelKey: defaultPackKey,
     images: asCopy ? [] : (item.imageUrls ?? []).map((url, i) => ({ key: newKey(), url, name: `Image ${i + 1}` })),
     status: asCopy ? "DRAFT" : item.isActive ? "ACTIVE" : item.status === "DRAFT" ? "DRAFT" : "INACTIVE",
@@ -523,8 +523,7 @@ export function validate(
     warn("reorderLevel", "inventory", "Reorder level is at or above the maximum stock level.");
   // Preferred supplier is optional: stock already held in-house needs no supplier.
   if (!isInt(d.leadTimeDays)) err("leadTimeDays", "inventory", "Lead time must be a whole number of days.");
-  if (!d.defaultWarehouseId) err("defaultWarehouseId", "inventory", "Choose a default warehouse.");
-  const wh = ctx.warehouses.find((w) => w.id === d.defaultWarehouseId);
+  const wh = d.defaultWarehouseId ? ctx.warehouses.find((w) => w.id === d.defaultWarehouseId) : undefined;
   if (d.isColdChain && wh && !wh.hasColdRoom)
     warn("defaultWarehouseId", "inventory", `${wh.name} has no cold room for a cold-chain product.`);
 
@@ -640,7 +639,7 @@ export function buildItem(
     visibleTo: d.visibleTo,
     minStockLevel: optNum(d.minStock),
     maxStockLevel: optNum(d.maxStock),
-    defaultWarehouseId: d.defaultWarehouseId,
+    defaultWarehouseId: d.defaultWarehouseId || undefined,
     defaultLocation: d.defaultLocation.trim(),
     status: opts.status,
     createdAt: opts.existing?.createdAt ?? new Date().toISOString(),

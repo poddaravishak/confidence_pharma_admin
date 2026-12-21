@@ -74,12 +74,12 @@ export function EasyPurchaseOrder({ initialSupplierId }: { initialSupplierId?: s
 
   const primaryWarehouseId = (warehouses.find((w) => w.isPrimary) ?? warehouses[0])?.id ?? "";
   const [supplierId, setSupplierId] = useState(initialSupplierId ?? "");
-  const [warehouseId, setWarehouseId] = useState(primaryWarehouseId);
+  const [warehouseId, setWarehouseId] = useState("");
   useEffect(() => {
-    if ((!warehouseId || !warehouses.some((w) => w.id === warehouseId)) && primaryWarehouseId) {
-      setWarehouseId(primaryWarehouseId);
+    if (warehouseId && warehouses.length > 0 && !warehouses.some((w) => w.id === warehouseId)) {
+      setWarehouseId("");
     }
-  }, [warehouses, warehouseId, primaryWarehouseId]);
+  }, [warehouses, warehouseId]);
   const [expectedDate, setExpectedDate] = useState(addDays(PURCHASE_TODAY, 3));
   const [note, setNote] = useState("");
   const [moreOpen, setMoreOpen] = useState(false);
@@ -211,7 +211,7 @@ export function EasyPurchaseOrder({ initialSupplierId }: { initialSupplierId?: s
     <div className="space-y-5 pb-4">
       {/* Step 1 */}
       <StepCard step={1} tone="blue" title="Who are you buying from?" hint="Optional. Skip it if you are buying from the local market.">
-        <div className="grid gap-4 sm:grid-cols-2">
+        <div className="grid gap-4 sm:grid-cols-3">
           <Field label="Supplier">
             {(id) => (
               <FormSelect id={id} value={supplierId} onValueChange={setSupplierId} className={cn(inputClass, "h-12 bg-white text-base")}>
@@ -219,6 +219,18 @@ export function EasyPurchaseOrder({ initialSupplierId }: { initialSupplierId?: s
                 {suppliers.map((s) => (
                   <option key={s.id} value={s.id}>
                     {s.name}
+                  </option>
+                ))}
+              </FormSelect>
+            )}
+          </Field>
+          <Field label="Warehouse" hint="Optional">
+            {(id) => (
+              <FormSelect id={id} value={warehouseId} onValueChange={setWarehouseId} className={cn(inputClass, "h-12 bg-white text-base")}>
+                <option value="">Default warehouse (optional)</option>
+                {warehouses.map((w) => (
+                  <option key={w.id} value={w.id}>
+                    {w.name}
                   </option>
                 ))}
               </FormSelect>
@@ -235,18 +247,7 @@ export function EasyPurchaseOrder({ initialSupplierId }: { initialSupplierId?: s
           More options
         </button>
         {moreOpen && (
-          <div className="mt-3 grid gap-4 sm:grid-cols-2">
-            <Field label="Deliver to">
-              {(id) => (
-                <FormSelect id={id} value={warehouseId} onValueChange={setWarehouseId} className={cn(inputClass, "h-11 bg-white")}>
-                  {warehouses.map((w) => (
-                    <option key={w.id} value={w.id}>
-                      {w.name}
-                    </option>
-                  ))}
-                </FormSelect>
-              )}
-            </Field>
+          <div className="mt-3">
             <Field label="Note" hint="Optional">
               {(id) => <input id={id} value={note} onChange={(e) => setNote(e.target.value)} className={cn(inputClass, "h-11")} placeholder="e.g. Deliver before 2 pm" />}
             </Field>
@@ -345,6 +346,7 @@ export function EasyPurchaseOrder({ initialSupplierId }: { initialSupplierId?: s
         {adding && (
           <QuickAddMedicine
             supplierId={supplierId}
+            warehouseId={warehouseId || undefined}
             initialName={query.trim()}
             onCancel={() => setAdding(false)}
             onAdded={(item) => {

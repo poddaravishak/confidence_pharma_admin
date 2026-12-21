@@ -233,6 +233,7 @@ const isUuid = (id: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}
 
 export function InventoryProvider({ children }: { children: React.ReactNode }) {
   const hasToken = useAppSelector((s) => Boolean(s.auth.accessToken));
+  const assignedWarehouseId = useAppSelector((s) => s.auth.user?.warehouseId);
 
   const prodQuery = useProductsQuery(undefined, { skip: !hasToken });
   // Names → ids, so a new medicine is saved under the brand and category picked in the form.
@@ -272,7 +273,10 @@ export function InventoryProvider({ children }: { children: React.ReactNode }) {
   const [counts, setCounts] = useState<StockCount[]>([]);
   const [transfers, setTransfers] = useState<StockTransfer[]>([]);
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
-  const [warehouseFilter, setWarehouseFilter] = useState<WarehouseFilter>("ALL");
+  const [warehouseFilter, setWarehouseFilter] = useState<WarehouseFilter>(assignedWarehouseId || "ALL");
+  useEffect(() => {
+    setWarehouseFilter(assignedWarehouseId || "ALL");
+  }, [assignedWarehouseId]);
   const [toasts, setToasts] = useState<Toast[]>([]);
 
   const [resyncTick, setResyncTick] = useState(0);
@@ -844,6 +848,8 @@ export function InventoryProvider({ children }: { children: React.ReactNode }) {
         status: item.status ?? "ACTIVE",
         isActive: item.isActive,
         defaultSupplierId: item.supplierId && isUuid(item.supplierId) ? item.supplierId : undefined,
+        defaultWarehouseId: item.defaultWarehouseId && isUuid(item.defaultWarehouseId) ? item.defaultWarehouseId : null,
+        defaultLocation: item.defaultLocation || null,
         openingStock: opening && isUuid(opening.warehouseId) ? opening : undefined,
       })
         .unwrap()
@@ -880,6 +886,24 @@ export function InventoryProvider({ children }: { children: React.ReactNode }) {
           ...(patch.description !== undefined ? { description: patch.description } : {}),
           ...(patch.isColdChain !== undefined ? { isColdChain: patch.isColdChain } : {}),
           ...(patch.isPrescriptionRequired !== undefined ? { isPrescriptionRequired: patch.isPrescriptionRequired } : {}),
+          ...(patch.defaultWarehouseId !== undefined
+            ? { defaultWarehouseId: patch.defaultWarehouseId && isUuid(patch.defaultWarehouseId) ? patch.defaultWarehouseId : null }
+            : {}),
+          ...(patch.defaultLocation !== undefined ? { defaultLocation: patch.defaultLocation || null } : {}),
+          ...(patch.supplierId !== undefined
+            ? { defaultSupplierId: patch.supplierId && isUuid(patch.supplierId) ? patch.supplierId : null }
+            : {}),
+          ...(patch.leadTimeDays !== undefined ? { leadTimeDays: patch.leadTimeDays } : {}),
+          ...(patch.minStockLevel !== undefined ? { minStockLevel: patch.minStockLevel } : {}),
+          ...(patch.maxStockLevel !== undefined ? { maxStockLevel: patch.maxStockLevel } : {}),
+          ...(patch.storageCondition !== undefined ? { storageCondition: patch.storageCondition } : {}),
+          ...(patch.barcode !== undefined ? { barcode: patch.barcode || null } : {}),
+          ...(patch.vatPct !== undefined ? { vatPct: patch.vatPct } : {}),
+          ...(patch.maxDiscountPct !== undefined ? { maxPromotionalDiscountPct: patch.maxDiscountPct } : {}),
+          ...(patch.minOrderQty !== undefined ? { minOrderQty: patch.minOrderQty } : {}),
+          ...(patch.strength !== undefined ? { strength: patch.strength || null } : {}),
+          ...(patch.dosageForm !== undefined ? { dosageForm: patch.dosageForm || null } : {}),
+          ...(patch.dgdaRegNo !== undefined ? { dgdaRegNo: patch.dgdaRegNo || null } : {}),
         },
       })
         .unwrap()

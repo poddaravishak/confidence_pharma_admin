@@ -30,20 +30,23 @@ const round2 = (n: number) => Math.round(n * 100) / 100;
  */
 export function QuickAddMedicine({
   supplierId,
+  warehouseId: initialWarehouseId,
   initialName,
   onAdded,
   onCancel,
 }: {
   supplierId: string;
+  warehouseId?: string;
   initialName?: string;
   onAdded: (item: InventoryItem) => void;
   onCancel: () => void;
 }) {
-  const { items, addItem, notify } = useInventory();
+  const { items, warehouses, addItem, notify } = useInventory();
   const [name, setName] = useState(initialName ?? "");
   const [generic, setGeneric] = useState("");
   const [strength, setStrength] = useState("");
   const [type, setType] = useState("Tablet");
+  const [warehouseId, setWarehouseId] = useState(initialWarehouseId ?? "");
   const preset = TYPES.find((t) => t.type === type) ?? TYPES[0];
   const [perPack, setPerPack] = useState(String(preset.perPack));
   const [packCost, setPackCost] = useState("");
@@ -91,6 +94,7 @@ export function QuickAddMedicine({
       avgDailySales: 0,
       leadTimeDays: 3,
       supplierId,
+      defaultWarehouseId: warehouseId || undefined,
       isColdChain: false,
       storageCondition: "Store below 30°C",
       isActive: true,
@@ -165,6 +169,20 @@ export function QuickAddMedicine({
         <Field label={`MRP for 1 ${preset.baseUnit}`} hint="Optional. If empty, buying price + 15% is used.">
           {(id) => <input id={id} type="number" min={0} step="0.01" value={mrp} onChange={(e) => setMrp(e.target.value)} className={cn(inputClass, "h-11 text-base tabular-nums")} placeholder="৳ 0" />}
         </Field>
+        {warehouses.length > 0 && (
+          <Field label="Warehouse" hint="Optional. Leave blank if not tied to one warehouse.">
+            {(id) => (
+              <FormSelect id={id} value={warehouseId} onValueChange={setWarehouseId} className={cn(inputClass, "h-11 text-base bg-white")}>
+                <option value="">No specific warehouse (optional)</option>
+                {warehouses.map((w) => (
+                  <option key={w.id} value={w.id}>
+                    {w.name}
+                  </option>
+                ))}
+              </FormSelect>
+            )}
+          </Field>
+        )}
       </div>
 
       <div className="mt-5 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">

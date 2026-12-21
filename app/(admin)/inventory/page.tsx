@@ -1,8 +1,9 @@
 "use client";
 
 import { FormSelect } from "@/components/ui/select";
-import React, { useMemo, useState } from "react";
+import React, { Suspense, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import {
   AlertTriangle,
   ArrowRight,
@@ -13,6 +14,7 @@ import {
   History,
   PackagePlus,
   PackageX,
+  Pencil,
   Plus,
   ShieldAlert,
   ShoppingBag,
@@ -48,8 +50,22 @@ type Filter = "ALL" | "LOW" | "OUT" | "EXPIRING" | "COLD";
 type Sort = "name" | "value" | "cover" | "expiry";
 
 export default function InventoryOverviewPage() {
-  const { items, stockByItem, scopedBatches, adjustments, transfers, warehouseById, supplierById } = useInventory();
+  return (
+    <Suspense>
+      <InventoryOverviewContent />
+    </Suspense>
+  );
+}
+
+function InventoryOverviewContent() {
+  const searchParams = useSearchParams();
+  const { items, stockByItem, scopedBatches, adjustments, transfers, warehouseById, supplierById, setWarehouseFilter } = useInventory();
   const { can } = useAppStore();
+
+  const whParam = searchParams.get("warehouse");
+  useEffect(() => {
+    if (whParam) setWarehouseFilter(whParam);
+  }, [whParam, setWarehouseFilter]);
 
   const [filter, setFilter] = useState<Filter>("ALL");
   const [query, setQuery] = useState("");
@@ -60,6 +76,7 @@ export default function InventoryOverviewPage() {
   /** "" = receive without a preselected product */
   const [receiveFor, setReceiveFor] = useState<string | null>(null);
   const canReceive = can("inventory", "create");
+  const canEditCatalog = can("catalog", "edit");
 
   /* ---------- KPIs ---------- */
 
@@ -335,73 +352,126 @@ export default function InventoryOverviewPage() {
                   const itemBatches = scopedBatches
                     .filter((b) => b.itemId === item.id && b.availableQuantity > 0)
                     .sort(fefoSort);
+                  const baseLabel = formatBase(s.sellable, item);
+                  const packLabelText = formatPacks(s.sellable, item);
+                  const showPackBreakdown = s.sellable > 0 && packLabelText !== baseLabel;
+                  const reorderPct = item.reorderLevel > 0 ? Math.round((s.sellable / item.reorderLevel) * 100) : null;
+                  const metaParts = [
+                    item.genericName && item.genericName.trim().toLowerCase() !== item.name.trim().toLowerCase()
+                      ? item.genericName
+                      : null,
+                    item.brand && item.brand !== "Unbranded" ? item.brand : null,
+                  ].filter(Boolean) as string[];
+                  const blockedQty = s.onHold + s.expired;
                   return (
                     <React.Fragment key={item.id}>
                       <tr className={cn("transition hover:bg-surface/60", open && "bg-surface/60")}>
-                        <td className="py-3 pl-4 align-top">
+                        <td className="py-3.5 pl-4 align-middle">
                           <button
                             onClick={() => setExpanded(open ? null : item.id)}
                             aria-expanded={open}
                             aria-label={`${open ? "Hide" : "Show"} batches for ${item.name}`}
-                            className="mt-0.5 rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                            className="rounded-md p-1 text-slate-400 transition hover:bg-slate-100 hover:text-slate-700"
                           >
                             <ChevronDown className={cn("size-4 transition", open && "rotate-180")} />
                           </button>
                         </td>
-                        <td className="px-3 py-3 align-top">
-                          <div className="flex items-start gap-2">
-                            <ItemCell item={item} />
-                          </div>
-                          <div className="mt-1 flex flex-wrap items-center gap-1.5">
-                            <span className="font-mono text-xs text-slate-400">{item.sku}</span>
-                            {item.isColdChain && <ColdChainTag />}
+                        <td className="px-3 py-3.5 align-middle">
+                          <div className="min-w-0">
+                            <p className="truncate font-semibold text-apptext-primary">{item.name}</p>
+                            {metaParts.length > 0 && (
+                              <p className="truncate text-xs text-apptext-secondary">{metaParts.join(" · ")}</p>
+                            )}
+                            <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                              <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[11px] font-medium text-slate-500">
+                                {item.sku}
+                              </span>
+                              {item.isColdChain && <ColdChainTag />}
+                            </div>
                           </div>
                         </td>
-                        <td className="w-56 px-3 py-3 align-top">
-                          <p className="font-semibold tabular-nums text-apptext-primary">{formatBase(s.sellable, item)}</p>
-                          <p className="mb-1.5 text-xs text-apptext-secondary">{formatPacks(s.sellable, item)}</p>
-                          <StockLevelBar stock={s} item={item} />
-                          <p className="mt-1 text-xs text-slate-500">Reorder at {formatBase(item.reorderLevel, item)}</p>
-                          {(s.onHold > 0 || s.expired > 0) && (
-                            <p className="mt-0.5 text-xs text-violet-700">
-                              + {formatBase(s.onHold + s.expired, item)} blocked
-                            </p>
-                          )}
-                        </td>
-                        <td className="px-3 py-3 text-right align-top tabular-nums">
-                          {s.daysOfCover === null ? (
-                            "—"
-                          ) : (
-                            <span
-                              className={cn(
-                                "font-semibold",
-                                s.daysOfCover <= item.leadTimeDays + 3
-                                  ? "text-rose-700"
-                                  : s.daysOfCover <= 14
-                                  ? "text-amber-700"
-                                  : "text-apptext-primary"
+                        <td className="w-64 px-3 py-3.5 align-middle">
+                          <div className="space-y-1.5">
+                            <div className="flex items-baseline justify-between gap-2">
+                              <span
+                                className={cn(
+                                  "text-sm font-semibold tabular-nums",
+                                  s.status === "OUT_OF_STOCK" ? "text-rose-600" : "text-apptext-primary"
+                                )}
+                              >
+                                {baseLabel}
+                              </span>
+                              {reorderPct !== null && (
+                                <span
+                                  className={cn(
+                                    "text-[11px] font-semibold tabular-nums",
+                                    s.status === "OUT_OF_STOCK"
+                                      ? "text-rose-600"
+                                      : s.status === "LOW_STOCK"
+                                      ? "text-amber-700"
+                                      : "text-emerald-700"
+                                  )}
+                                >
+                                  {reorderPct}%
+                                </span>
                               )}
-                            >
-                              {s.daysOfCover} d
-                            </span>
-                          )}
-                          <p className="text-xs font-normal text-slate-500">{item.avgDailySales}/day</p>
+                            </div>
+                            <StockLevelBar stock={s} item={item} />
+                            <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500">
+                              <span className="truncate">
+                                {showPackBreakdown ? (
+                                  <span className="font-medium text-slate-600">{packLabelText}</span>
+                                ) : s.sellable === 0 ? (
+                                  <span className="text-rose-500">No stock available</span>
+                                ) : (
+                                  <span>{s.batchCount} {s.batchCount === 1 ? "batch" : "batches"}</span>
+                                )}
+                              </span>
+                              <span className="shrink-0 tabular-nums">Min {formatBase(item.reorderLevel, item)}</span>
+                            </div>
+                            {blockedQty > 0 && (
+                              <span className="inline-flex items-center rounded bg-violet-50 px-1.5 py-0.5 text-[11px] font-medium text-violet-700">
+                                +{formatBase(blockedQty, item)} blocked
+                              </span>
+                            )}
+                          </div>
                         </td>
-                        <td className="px-3 py-3 align-top">
+                        <td className="px-3 py-3.5 text-right align-middle tabular-nums">
+                          {s.daysOfCover === null ? (
+                            <span className="text-slate-400">—</span>
+                          ) : (
+                            <>
+                              <span
+                                className={cn(
+                                  "font-semibold",
+                                  s.daysOfCover <= item.leadTimeDays + 3
+                                    ? "text-rose-700"
+                                    : s.daysOfCover <= 14
+                                    ? "text-amber-700"
+                                    : "text-apptext-primary"
+                                )}
+                              >
+                                {s.daysOfCover} d
+                              </span>
+                              <p className="text-[11px] font-normal text-slate-500">{item.avgDailySales}/day</p>
+                            </>
+                          )}
+                        </td>
+                        <td className="px-3 py-3.5 align-middle">
                           {s.nearestExpiryDays === null ? (
                             <span className="text-slate-400">—</span>
                           ) : (
                             <ExpiryBadge date={itemBatches.find((b) => batchState(b) === "AVAILABLE")!.expiryDate} showDate />
                           )}
                         </td>
-                        <td className="px-3 py-3 text-right align-top font-medium tabular-nums text-apptext-primary">
+                        <td className="px-3 py-3.5 text-right align-middle font-semibold tabular-nums text-apptext-primary">
                           {formatCurrency(s.value)}
                         </td>
-                        <td className="px-3 py-3 align-top">
+                        <td className="px-3 py-3.5 align-middle">
                           <StockStatusBadge status={s.status} />
                         </td>
-                        <td className="py-3 pl-3 pr-4 text-right align-top">
-                          <div className="flex justify-end gap-1.5">
+                        <td className="py-3.5 pl-3 pr-4 text-right align-middle">
+                          <div className="flex justify-end gap-1.5 whitespace-nowrap">
                             {canReceive && (
                               <button
                                 onClick={() => setReceiveFor(item.id)}
@@ -416,6 +486,17 @@ export default function InventoryOverviewPage() {
                               <SlidersHorizontal className="size-3.5" aria-hidden />
                               Adjust
                             </button>
+                            {canEditCatalog && (
+                              <Link
+                                href={`/catalog/${item.id}/edit`}
+                                className={btn.small}
+                                title="Edit medicine info"
+                                aria-label={`Edit ${item.name}`}
+                              >
+                                <Pencil className="size-3.5" aria-hidden />
+                                Edit
+                              </Link>
+                            )}
                           </div>
                         </td>
                       </tr>
@@ -466,7 +547,7 @@ export default function InventoryOverviewPage() {
                                             )}
                                           </td>
                                           <td className="px-3 py-2 text-xs text-apptext-secondary">
-                                            {warehouseById[b.warehouseId].code} · {b.location}
+                                            {warehouseById[b.warehouseId]?.code ?? "—"} · {b.location}
                                           </td>
                                           <td className="px-3 py-2">
                                             <ExpiryBadge date={b.expiryDate} />
@@ -525,6 +606,12 @@ export default function InventoryOverviewPage() {
                                     Reorder
                                   </Link>
                                 </div>
+                                {canEditCatalog && (
+                                  <Link href={`/catalog/${item.id}/edit`} className={cn(btn.small, "w-full justify-center")}>
+                                    <Pencil className="size-3.5" aria-hidden />
+                                    Edit medicine details
+                                  </Link>
+                                )}
                               </dl>
                             </div>
                           </td>

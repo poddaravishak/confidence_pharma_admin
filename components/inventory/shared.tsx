@@ -139,12 +139,21 @@ export function StockStatusBadge({ status }: { status: ItemStock["status"] }) {
 /** Bar showing sellable stock against 2× the reorder level, with a tick at the reorder point. */
 export function StockLevelBar({ stock, item }: { stock: ItemStock; item: InventoryItem }) {
   const max = Math.max(item.reorderLevel * 2.5, stock.sellable, 1);
-  const pct = Math.min(100, (stock.sellable / max) * 100);
-  const reorderPct = (item.reorderLevel / max) * 100;
+  const pct = stock.sellable <= 0 ? 0 : Math.max(3, Math.min(100, (stock.sellable / max) * 100));
+  const reorderPct = item.reorderLevel > 0 ? Math.min(98, (item.reorderLevel / max) * 100) : null;
   return (
-    <div className="relative h-1.5 w-full rounded-full bg-slate-100" aria-hidden>
-      <div className={cn("h-full rounded-full", STOCK_STATUS_META[stock.status].bar)} style={{ width: `${pct}%` }} />
-      <div className="absolute -top-0.5 h-2.5 w-px bg-slate-500" style={{ left: `${reorderPct}%` }} />
+    <div className="relative h-2 w-full overflow-visible rounded-full bg-slate-200/70" aria-hidden>
+      <div
+        className={cn("h-full rounded-full transition-all duration-300", STOCK_STATUS_META[stock.status].bar)}
+        style={{ width: `${pct}%` }}
+      />
+      {reorderPct !== null && (
+        <span
+          className="absolute -top-0.5 h-3 w-0.5 -translate-x-1/2 rounded-full bg-slate-600/80 ring-1 ring-white"
+          style={{ left: `${reorderPct}%` }}
+          title={`Reorder level: ${item.reorderLevel}`}
+        />
+      )}
     </div>
   );
 }

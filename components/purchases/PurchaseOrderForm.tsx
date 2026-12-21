@@ -39,12 +39,12 @@ export function PurchaseOrderForm({ existing, initialSupplierId }: { existing?: 
 
   const primaryWarehouseId = (warehouses.find((w) => w.isPrimary) ?? warehouses[0])?.id ?? "";
   const [supplierId, setSupplierId] = useState(existing?.supplierId ?? initialSupplierId ?? "");
-  const [warehouseId, setWarehouseId] = useState(existing?.warehouseId ?? primaryWarehouseId);
+  const [warehouseId, setWarehouseId] = useState(existing?.warehouseId ?? "");
   useEffect(() => {
-    if (!existing?.warehouseId && (!warehouseId || !warehouses.some((w) => w.id === warehouseId)) && primaryWarehouseId) {
-      setWarehouseId(primaryWarehouseId);
+    if (warehouseId && warehouses.length > 0 && !warehouses.some((w) => w.id === warehouseId)) {
+      setWarehouseId("");
     }
-  }, [existing?.warehouseId, warehouses, warehouseId, primaryWarehouseId]);
+  }, [warehouses, warehouseId]);
   const [orderDate, setOrderDate] = useState(existing?.orderDate ?? PURCHASE_TODAY);
   const [expectedDate, setExpectedDate] = useState(existing?.expectedDate ?? addDays(PURCHASE_TODAY, 3));
   const [terms, setTerms] = useState(existing?.paymentTermsDays ?? (initialSupplierId ? supplierById[initialSupplierId]?.creditDays : undefined) ?? 30);
@@ -115,7 +115,7 @@ export function PurchaseOrderForm({ existing, initialSupplierId }: { existing?: 
     if (!valid || saving) return;
     const input: PoInput = {
       supplierId,
-      warehouseId,
+      warehouseId: warehouseId || primaryWarehouseId,
       orderDate,
       expectedDate,
       paymentTermsDays: terms,
@@ -172,9 +172,10 @@ export function PurchaseOrderForm({ existing, initialSupplierId }: { existing?: 
               </FormSelect>
             )}
           </Field>
-          <Field label="Deliver to">
+          <Field label="Warehouse" hint="Optional">
             {(id) => (
               <FormSelect id={id} value={warehouseId} onChange={(e) => setWarehouseId(e.target.value)} className={inputClass}>
+                <option value="">Default warehouse (optional)</option>
                 {warehouses.map((w) => (
                   <option key={w.id} value={w.id}>
                     {w.name} ({w.code})

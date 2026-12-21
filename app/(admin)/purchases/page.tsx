@@ -31,13 +31,14 @@ export default function PurchasesPage() {
 function PurchaseOrdersView() {
   const router = useRouter();
   const params = useSearchParams();
-  const { supplierById, itemById, suppliers } = useInventory();
+  const { supplierById, itemById, suppliers, warehouses, warehouseById } = useInventory();
   const { purchaseOrders, payments } = usePurchases();
   const { can } = useAppStore();
 
   const [filter, setFilter] = useState<Filter>((params.get("status") as Filter) ?? "ALL");
   const [query, setQuery] = useState("");
   const [supplier, setSupplier] = useState(params.get("supplier") ?? "ALL");
+  const [warehouse, setWarehouse] = useState(params.get("warehouse") ?? "ALL");
   const [directOpen, setDirectOpen] = useState(false);
   const [receiving, setReceiving] = useState<PurchaseOrder | null>(null);
   const canReceive = can("purchases", "create");
@@ -100,20 +101,22 @@ function PurchaseOrdersView() {
         if (filter === "DUE" && t.due <= 0) return false;
         if (!["ALL", "OPEN", "LATE", "DUE"].includes(filter) && po.status !== filter) return false;
         if (supplier !== "ALL" && po.supplierId !== supplier) return false;
+        if (warehouse !== "ALL" && po.warehouseId !== warehouse) return false;
         if (!q) return true;
         return [
           po.id,
           po.supplierRef ?? "",
           supplierById[po.supplierId]?.name ?? "",
+          warehouseById[po.warehouseId]?.name ?? "",
           ...po.receipts.map((r) => r.invoiceNo),
           ...po.lines.map((l) => itemById[l.itemId]?.name ?? ""),
         ].some((f) => f.toLowerCase().includes(q));
       })
       .sort((a, b) => b.po.orderDate.localeCompare(a.po.orderDate) || b.po.id.localeCompare(a.po.id));
-  }, [rows, filter, supplier, query, supplierById, itemById]);
+  }, [rows, filter, supplier, warehouse, query, supplierById, warehouseById, itemById]);
 
   const waitingPager = usePagination(waiting, { itemLabel: "orders waiting" });
-  const pager = usePagination(visible, { itemLabel: "purchase orders", resetKey: [filter, supplier, query] });
+  const pager = usePagination(visible, { itemLabel: "purchase orders", resetKey: [filter, supplier, warehouse, query] });
 
   const filters: { id: Filter; label: string; count: number }[] = [
     { id: "ALL", label: "All", count: counts.ALL },
@@ -242,11 +245,19 @@ function PurchaseOrdersView() {
           <FilterPills label="Filter purchase orders" value={filter} onChange={setFilter} options={filters} />
           <div className="flex flex-col gap-2 sm:flex-row">
             <SearchInput value={query} onChange={setQuery} placeholder="Search PO no., supplier, invoice no. or product" className="flex-1" />
-            <FormSelect aria-label="Supplier" value={supplier} onChange={(e) => setSupplier(e.target.value)} className={cn(inputClass, "sm:w-64")}>
+            <FormSelect aria-label="Supplier" value={supplier} onChange={(e) => setSupplier(e.target.value)} className={cn(inputClass, "sm:w-56")}>
               <option value="ALL">All suppliers</option>
               {suppliers.map((s) => (
                 <option key={s.id} value={s.id}>
                   {s.name}
+                </option>
+              ))}
+            </FormSelect>
+            <FormSelect aria-label="Warehouse" value={warehouse} onChange={(e) => setWarehouse(e.target.value)} className={cn(inputClass, "sm:w-52")}>
+              <option value="ALL">All warehouses</option>
+              {warehouses.map((w) => (
+                <option key={w.id} value={w.id}>
+                  {w.name}
                 </option>
               ))}
             </FormSelect>
@@ -271,6 +282,7 @@ function PurchaseOrdersView() {
                     setFilter("ALL");
                     setQuery("");
                     setSupplier("ALL");
+                    setWarehouse("ALL");
                   }}
                 >
                   Clear filters
@@ -312,6 +324,9 @@ function PurchaseOrdersView() {
                     </td>
                     <td className="px-3 py-3">
                       <p className="font-medium text-apptext-primary">{supplierById[po.supplierId]?.name ?? po.supplierId}</p>
+                      {warehouseById[po.warehouseId] && (
+                        <p className="text-xs text-apptext-secondary">{warehouseById[po.warehouseId].name}</p>
+                      )}
                       {po.receipts.length > 0 && (
                         <p className="font-mono text-xs text-slate-400">{po.receipts.map((r) => r.invoiceNo).join(", ")}</p>
                       )}

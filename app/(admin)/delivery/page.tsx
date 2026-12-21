@@ -10,6 +10,8 @@ import {
   CheckCircle2,
   ClipboardCheck,
   ClipboardList,
+  ExternalLink,
+  Eye,
   FileText,
   Info,
   MapPin,
@@ -331,6 +333,7 @@ function DispatchTab({ ready, preparing, canCreate }: { ready: Order[]; preparin
 function RunsTab({ runs }: { runs: DeliveryRun[] }) {
   const { orderById, riderById, returns, verifyRunLoad, startRun, can } = useAppStore();
   const [loadSheet, setLoadSheet] = useState<DeliveryRun | null>(null);
+  const [detailsFor, setDetailsFor] = useState<DeliveryRun | null>(null);
   const [recordFor, setRecordFor] = useState<Order | null>(null);
   const [settleFor, setSettleFor] = useState<DeliveryPersonnel | null>(null);
   const runPager = usePagination(runs, { itemLabel: "runs" });
@@ -384,27 +387,32 @@ function RunsTab({ runs }: { runs: DeliveryRun[] }) {
                 const open = !isClosedStatus(o.orderStatus);
                 const returned = o.items.reduce((s, l) => s + (l.returnedQuantity ?? 0), 0);
                 return (
-                  <li key={o.id} className="flex items-start gap-3 rounded-lg border border-slate-100 p-2.5">
+                  <li key={o.id} className="flex items-start gap-3 rounded-lg border border-slate-100 p-2.5 transition hover:border-slate-200 hover:bg-surface/60">
                     <span className={cn("mt-0.5 flex size-6 shrink-0 items-center justify-center rounded-full text-xs font-semibold", open ? "bg-slate-100 text-slate-600" : "bg-emerald-100 text-emerald-700")}>
                       {open ? i + 1 : <CheckCircle2 className="size-4" aria-hidden />}
                     </span>
                     <div className="min-w-0 flex-1">
-                      <Link href={`/orders/${o.id}`} className="block truncate text-sm font-medium text-apptext-primary hover:text-brand-primary">
+                      <Link href={`/orders/${o.id}`} className="block truncate text-sm font-medium text-apptext-primary hover:text-brand-primary hover:underline">
                         {o.customerName}
                       </Link>
                       <p className="text-xs text-apptext-secondary">
-                        <span className="font-mono">{o.orderNumber.split("-").pop()}</span> · {formatCurrency(o.grandTotal)}
+                        <span className="font-mono">{o.orderNumber}</span> · {formatCurrency(o.grandTotal)}
                         {o.originalGrandTotal && <span className="ml-1 text-slate-400 line-through">{formatCurrency(o.originalGrandTotal)}</span>}
                         {returned > 0 && <span className="ml-1 text-teal-700">· {returned} returning</span>}
                       </p>
                     </div>
                     <div className="flex shrink-0 flex-col items-end gap-1">
                       <Badge className={meta.badge}>{meta.label}</Badge>
-                      {open && run.status === "IN_PROGRESS" && can("delivery", "edit") && (
-                        <button onClick={() => setRecordFor(o)} className="text-xs font-medium text-brand-primary hover:underline">
-                          Record outcome
-                        </button>
-                      )}
+                      <div className="flex items-center gap-2">
+                        <Link href={`/orders/${o.id}`} className="text-xs font-medium text-brand-blue hover:underline">
+                          View order
+                        </Link>
+                        {open && run.status === "IN_PROGRESS" && can("delivery", "edit") && (
+                          <button onClick={() => setRecordFor(o)} className="text-xs font-medium text-brand-primary hover:underline">
+                            Record outcome
+                          </button>
+                        )}
+                      </div>
                     </div>
                   </li>
                 );
@@ -425,6 +433,9 @@ function RunsTab({ runs }: { runs: DeliveryRun[] }) {
             </dl>
 
             <div className="flex flex-wrap gap-2 p-3">
+              <button onClick={() => setDetailsFor(run)} className={btn.small}>
+                <Eye className="size-3.5" aria-hidden /> Details
+              </button>
               <button onClick={() => setLoadSheet(run)} className={btn.small}>
                 <ClipboardList className="size-3.5" aria-hidden /> Load sheet
               </button>
@@ -454,6 +465,16 @@ function RunsTab({ runs }: { runs: DeliveryRun[] }) {
       })}
       <Pagination {...runPager.props} className="rounded-xl border border-slate-200/80 bg-white lg:col-span-2" />
 
+      {detailsFor && (
+        <RunDetailsModal
+          run={runs.find((r) => r.id === detailsFor.id) ?? detailsFor}
+          onClose={() => setDetailsFor(null)}
+          onRecordOutcome={(o) => {
+            setDetailsFor(null);
+            setRecordFor(o);
+          }}
+        />
+      )}
       {loadSheet && <LoadSheetModal run={loadSheet} onClose={() => setLoadSheet(null)} />}
       {recordFor && (
         <Modal size="lg" title="Record delivery outcome" subtitle={`${recordFor.orderNumber} · ${recordFor.customerName} (on behalf of ${recordFor.assignedRider?.name})`} onClose={() => setRecordFor(null)}>
@@ -462,6 +483,222 @@ function RunsTab({ runs }: { runs: DeliveryRun[] }) {
       )}
       {settleFor && <SettlementModal rider={settleFor} onClose={() => setSettleFor(null)} />}
     </div>
+  );
+}
+
+function RunDetailsModal({
+  run,
+  onClose,
+  onRecordOutcome,
+}: {
+  run: DeliveryRun;
+  onClose: () => void;
+  onRecordOutcome: (o: Order) => void;
+}) {
+  const { orderById, riderById, returns, can } = useAppStore();
+  const rider = riderById[run.riderId];
+  const stops = run.orderIds.map((id) => orderById[id]).filter(Boolean);
+  const done = stops.filter((o) => isClosedStatus(o.orderStatus)).length;
+  const totalValue = stops.reduce((s, o) => s + o.grandTotal, 0);
+  const expectedCash = stops.reduce((s, o) => s + amountToCollect(o), 0);
+  const collected = stops.reduce((s, o) => s + (o.deliveryProof?.paymentMethod === "CASH" ? o.deliveryProof.amountCollected : 0), 0);
+  const returningPacks = returns
+    .filter((r) => r.runId === run.id && r.status === "IN_TRANSIT")
+    .reduce((s, r) => s + r.lines.reduce((n, l) => n + l.quantity, 0), 0);
+
+  return (
+    <Modal
+      size="xl"
+      title={`Delivery run · ${run.runNumber}`}
+      subtitle={rider ? `${rider.name} · ${VEHICLE_LABEL[rider.vehicleType]} (${rider.vehiclePlateNo})` : "Delivery run details"}
+      onClose={onClose}
+      footer={
+        <div className="flex w-full items-center justify-between gap-2">
+          {rider ? (
+            <a href={`tel:${rider.phone}`} className={btn.secondary}>
+              <Phone className="size-4" aria-hidden /> Call {rider.name}
+            </a>
+          ) : (
+            <span />
+          )}
+          <button onClick={onClose} className={btn.primary}>
+            Close
+          </button>
+        </div>
+      }
+    >
+      <div className="space-y-4">
+        {/* Run summary */}
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-surface/60 p-3.5">
+          <div className="flex items-center gap-3">
+            <RiderAvatar name={rider?.name ?? "?"} />
+            <div>
+              <p className="font-semibold text-apptext-primary">{rider?.name ?? "Unassigned"}</p>
+              <p className="text-xs text-apptext-secondary">
+                {rider ? `${rider.employeeCode} · ${rider.phone}` : run.runNumber}
+              </p>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Badge className={RUN_STATUS_META[run.status].badge}>{RUN_STATUS_META[run.status].label}</Badge>
+            <Badge className={run.loadVerified ? "border-emerald-200 bg-emerald-50 text-emerald-700" : "border-amber-200 bg-amber-50 text-amber-800"}>
+              {run.loadVerified ? "Load verified" : "Load not verified"}
+            </Badge>
+          </div>
+        </div>
+
+        <dl className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+          {[
+            ["Stops completed", `${done} / ${stops.length}`],
+            ["Total order value", formatCurrency(totalValue)],
+            ["Cash collected / due", `${formatCurrency(collected)} / ${formatCurrency(expectedCash)}`],
+            ["Goods returning", `${returningPacks} pack(s)`],
+          ].map(([label, val]) => (
+            <div key={label} className="rounded-lg border border-slate-200/80 bg-white px-3 py-2.5">
+              <dt className="text-xs text-apptext-secondary">{label}</dt>
+              <dd className="mt-0.5 text-sm font-semibold tabular-nums text-apptext-primary">{val}</dd>
+            </div>
+          ))}
+        </dl>
+
+        <div className="flex flex-wrap gap-x-6 gap-y-1 text-xs text-apptext-secondary">
+          <span>
+            Date: <strong className="font-medium text-apptext-primary">{run.date}</strong>
+          </span>
+          <span>
+            Started: <strong className="font-medium text-apptext-primary">{run.startedAt ? formatDateTime(run.startedAt) : "Not started yet"}</strong>
+          </span>
+          {run.settledAt && (
+            <span>
+              Settled: <strong className="font-medium text-apptext-primary">{formatDateTime(run.settledAt)}</strong>
+            </span>
+          )}
+        </div>
+
+        {/* Stop-by-stop details */}
+        <div className="space-y-3">
+          <h3 className="text-sm font-semibold text-apptext-primary">Stops ({stops.length})</h3>
+          {stops.length === 0 ? (
+            <p className="rounded-lg border border-dashed border-slate-200 p-4 text-center text-sm text-apptext-secondary">
+              No orders attached to this run.
+            </p>
+          ) : (
+            stops.map((o, i) => {
+              const meta = ORDER_STATUS_META[o.orderStatus];
+              const open = !isClosedStatus(o.orderStatus);
+              return (
+                <div key={o.id} className="overflow-hidden rounded-xl border border-slate-200 bg-white">
+                  <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 bg-surface/50 px-3.5 py-2.5">
+                    <div className="flex min-w-0 items-start gap-2.5">
+                      <span className={cn("mt-0.5 flex size-6 shrink-0 items-center justify-center rounded-full text-xs font-semibold", open ? "bg-brand-light text-brand-primary" : "bg-emerald-100 text-emerald-700")}>
+                        {open ? i + 1 : <CheckCircle2 className="size-4" aria-hidden />}
+                      </span>
+                      <div className="min-w-0">
+                        <p className="font-semibold text-apptext-primary">{o.customerName}</p>
+                        <p className="text-xs text-apptext-secondary">
+                          <span className="font-mono">{o.orderNumber}</span>
+                          {o.deliveryChallanNumber && <span> · Challan: <span className="font-mono">{o.deliveryChallanNumber}</span></span>}
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Badge className={meta.badge}>{meta.label}</Badge>
+                      <Link href={`/orders/${o.id}`} onClick={onClose} className={btn.small}>
+                        <ExternalLink className="size-3.5" aria-hidden /> Open order
+                      </Link>
+                      {open && run.status === "IN_PROGRESS" && can("delivery", "edit") && (
+                        <button onClick={() => onRecordOutcome(o)} className={cn(btn.small, "border-brand-primary bg-brand-primary text-white hover:bg-brand-hover")}>
+                          Record outcome
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="space-y-3 p-3.5 text-xs">
+                    <div className="grid gap-2 sm:grid-cols-2">
+                      <p className="flex items-start gap-1.5 text-apptext-secondary">
+                        <MapPin className="mt-0.5 size-3.5 shrink-0 text-slate-400" aria-hidden />
+                        <span>
+                          {o.address || "No address provided"}
+                          {o.landmark ? ` (${o.landmark})` : ""}
+                        </span>
+                      </p>
+                      <p className="flex items-center gap-1.5 text-apptext-secondary">
+                        <Phone className="size-3.5 shrink-0 text-slate-400" aria-hidden />
+                        <a href={`tel:${o.phone}`} className="tabular-nums text-apptext-primary hover:underline">
+                          {o.phone || "—"}
+                        </a>
+                      </p>
+                    </div>
+
+                    {/* Items */}
+                    <div className="overflow-x-auto rounded-lg border border-slate-100">
+                      <table className="w-full text-left text-xs">
+                        <thead className="bg-surface text-apptext-secondary">
+                          <tr>
+                            <th className="px-2.5 py-1.5 font-medium">Medicine</th>
+                            <th className="px-2.5 py-1.5 font-medium">Unit</th>
+                            <th className="px-2.5 py-1.5 text-right font-medium">Qty</th>
+                            <th className="px-2.5 py-1.5 text-right font-medium">Price</th>
+                            <th className="px-2.5 py-1.5 text-right font-medium">Total</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {o.items.map((l) => (
+                            <tr key={l.id}>
+                              <td className="px-2.5 py-1.5 font-medium text-apptext-primary">{l.productName}</td>
+                              <td className="px-2.5 py-1.5 text-apptext-secondary">{l.packSizeName}</td>
+                              <td className="px-2.5 py-1.5 text-right tabular-nums">
+                                {l.quantity}
+                                {l.returnedQuantity ? <span className="ml-1 text-teal-700">(-{l.returnedQuantity})</span> : null}
+                              </td>
+                              <td className="px-2.5 py-1.5 text-right tabular-nums">{formatCurrency(l.unitPrice)}</td>
+                              <td className="px-2.5 py-1.5 text-right font-medium tabular-nums">{formatCurrency(l.lineTotal)}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+
+                    {/* Payment & delivery summary */}
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-surface/60 px-3 py-2">
+                      <div className="flex flex-wrap gap-x-4 gap-y-1 text-apptext-secondary">
+                        <span>Payment: <strong className="text-apptext-primary">{o.paymentMethod}</strong></span>
+                        <span>Subtotal: <strong className="tabular-nums text-apptext-primary">{formatCurrency(o.subtotal)}</strong></span>
+                        {o.discount > 0 && <span>Discount: <strong className="tabular-nums text-emerald-700">−{formatCurrency(o.discount)}</strong></span>}
+                        {o.deliveryCharge > 0 && <span>Delivery: <strong className="tabular-nums text-apptext-primary">{formatCurrency(o.deliveryCharge)}</strong></span>}
+                      </div>
+                      <div className="flex flex-wrap gap-x-3 gap-y-1 tabular-nums">
+                        <span>Total: <strong className="text-brand-primary">{formatCurrency(o.grandTotal)}</strong></span>
+                        <span>Paid: <strong className="text-emerald-700">{formatCurrency(o.paidAmount)}</strong></span>
+                        {o.dueAmount > 0 && <span>Due: <strong className="text-rose-600">{formatCurrency(o.dueAmount)}</strong></span>}
+                      </div>
+                    </div>
+
+                    {o.notes && (
+                      <p className="text-apptext-secondary">
+                        <strong className="font-medium text-apptext-primary">Note:</strong> {o.notes}
+                      </p>
+                    )}
+                    {o.deliveryProof && (
+                      <p className="rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-emerald-800">
+                        Proof ({o.deliveryProof.method}): collected <strong>{formatCurrency(o.deliveryProof.amountCollected)}</strong> via {o.deliveryProof.paymentMethod}
+                        {o.deliveryProof.receivedBy ? ` · received by ${o.deliveryProof.receivedBy}` : ""}
+                      </p>
+                    )}
+                    {o.failureReason && (
+                      <p className="rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-rose-700">
+                        Failure reason: {o.failureReason}
+                      </p>
+                    )}
+                  </div>
+                </div>
+              );
+            })
+          )}
+        </div>
+      </div>
+    </Modal>
   );
 }
 

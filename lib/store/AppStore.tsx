@@ -585,6 +585,7 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
           productId: l.productId,
           packs: l.packs,
           packSizeId: l.levelId && isUuid(l.levelId) ? l.levelId : null,
+          useBaseUnit: l.levelId === "base",
           discountPct: l.discountPct,
         })),
         deliveryType: input.deliveryType,

@@ -1,8 +1,9 @@
 "use client";
 
 import { FormSelect } from "@/components/ui/select";
-import React, { useMemo, useState } from "react";
+import React, { Suspense, useMemo, useState } from "react";
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -46,7 +47,16 @@ import {
 type View = "table" | "grid";
 
 export default function CatalogPage() {
-  const { batches, updateItem, notify, supplierById } = useInventory();
+  return (
+    <Suspense>
+      <CatalogView />
+    </Suspense>
+  );
+}
+
+function CatalogView() {
+  const params = useSearchParams();
+  const { batches, warehouses, warehouseById, updateItem, notify, supplierById } = useInventory();
   const { products, categories, brands } = useCatalog();
   const { can, logAudit } = useAppStore();
 
@@ -54,6 +64,7 @@ export default function CatalogPage() {
   const [query, setQuery] = useState("");
   const [category, setCategory] = useState("ALL");
   const [brand, setBrand] = useState("ALL");
+  const [warehouse, setWarehouse] = useState(params.get("warehouse") ?? "ALL");
   const [status, setStatus] = useState<"ALL" | ProductStatus>("ALL");
   const [rx, setRx] = useState<"ALL" | "RX" | "OTC">("ALL");
   const [cold, setCold] = useState(false);
@@ -92,6 +103,12 @@ export default function CatalogPage() {
       .filter((p) => {
         if (category !== "ALL" && p.category !== category) return false;
         if (brand !== "ALL" && p.brand !== brand) return false;
+        if (warehouse === "UNASSIGNED") {
+          if (p.defaultWarehouseId) return false;
+        } else if (warehouse !== "ALL") {
+          const hasBatchInWh = batches.some((b) => b.itemId === p.id && b.warehouseId === warehouse && b.availableQuantity > 0);
+          if (p.defaultWarehouseId !== warehouse && !hasBatchInWh) return false;
+        }
         if (status !== "ALL" && productStatus(p) !== status) return false;
         if (rx === "RX" && !p.isPrescriptionRequired) return false;
         if (rx === "OTC" && p.isPrescriptionRequired) return false;
@@ -101,16 +118,17 @@ export default function CatalogPage() {
         return [p.name, p.nameBn, p.genericName, p.sku, p.barcode, p.brand].some((f) => f?.toLowerCase().includes(q));
       })
       .sort((a, b) => a.name.localeCompare(b.name));
-  }, [products, stock, query, category, brand, status, rx, cold, stockFilter]);
+  }, [products, batches, stock, query, category, brand, warehouse, status, rx, cold, stockFilter]);
 
-  const pager = usePagination(rows, { itemLabel: "products", resetKey: [query, category, brand, status, rx, cold, stockFilter, view] });
+  const pager = usePagination(rows, { itemLabel: "products", resetKey: [query, category, brand, warehouse, status, rx, cold, stockFilter, view] });
 
   const filtersActive =
-    !!query || category !== "ALL" || brand !== "ALL" || status !== "ALL" || rx !== "ALL" || cold || stockFilter !== "ALL";
+    !!query || category !== "ALL" || brand !== "ALL" || warehouse !== "ALL" || status !== "ALL" || rx !== "ALL" || cold || stockFilter !== "ALL";
   const clearFilters = () => {
     setQuery("");
     setCategory("ALL");
     setBrand("ALL");
+    setWarehouse("ALL");
     setStatus("ALL");
     setRx("ALL");
     setCold(false);
@@ -281,7 +299,7 @@ export default function CatalogPage() {
               </div>
             </div>
           </div>
-          <div className="grid grid-cols-2 gap-2 md:grid-cols-3 xl:grid-cols-5">
+          <div className="grid grid-cols-2 gap-2 md:grid-cols-3 xl:grid-cols-6">
             <FormSelect aria-label="Category" value={category} onChange={(e) => setCategory(e.target.value)} className={inputClass}>
               <option value="ALL">All categories</option>
               {[...categories].sort((a, b) => a.displayOrder - b.displayOrder).map((c) => (
@@ -295,6 +313,15 @@ export default function CatalogPage() {
               {brands.map((b) => (
                 <option key={b.id} value={b.name}>
                   {b.name}
+                </option>
+              ))}
+            </FormSelect>
+            <FormSelect aria-label="Warehouse" value={warehouse} onChange={(e) => setWarehouse(e.target.value)} className={inputClass}>
+              <option value="ALL">All warehouses</option>
+              <option value="UNASSIGNED">No warehouse</option>
+              {warehouses.map((w) => (
+                <option key={w.id} value={w.id}>
+                  {w.name}
                 </option>
               ))}
             </FormSelect>
@@ -441,6 +468,11 @@ export default function CatalogPage() {
                             </p>
                             <div className="mt-1 flex flex-wrap items-center gap-1.5">
                               <span className="font-mono text-xs text-slate-400">{p.sku}</span>
+                              {p.defaultWarehouseId && warehouseById[p.defaultWarehouseId] && (
+                                <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[11px] font-medium text-slate-600">
+                                  {warehouseById[p.defaultWarehouseId].code}
+                                </span>
+                              )}
                               {p.isPrescriptionRequired && <RxTag />}
                               {p.isColdChain && <ColdChainTag />}
                             </div>

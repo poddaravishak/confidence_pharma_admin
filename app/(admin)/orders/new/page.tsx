@@ -92,7 +92,9 @@ export default function NewOrderPage() {
   const [productQuery, setProductQuery] = useState("");
   const [lines, setLines] = useState<DraftLine[]>([]);
   const [deliveryType, setDeliveryType] = useState<DeliveryType>("STANDARD");
+  const [applyDeliveryCharge, setApplyDeliveryCharge] = useState(false);
   const [chargeOverride, setChargeOverride] = useState<number | null>(null);
+  const [showProfitDetails, setShowProfitDetails] = useState(false);
   const [payment, setPayment] = useState<PaymentChannel>("CASH");
   const [notes, setNotes] = useState("");
   const [triedSubmit, setTriedSubmit] = useState(false);
@@ -271,7 +273,7 @@ export default function NewOrderPage() {
         : goodsNet >= zone.minOrderForFreeDelivery
           ? 0
           : zone.standardDeliveryFee;
-  const deliveryCharge = chargeOverride ?? defaultCharge;
+  const deliveryCharge = applyDeliveryCharge ? (chargeOverride ?? defaultCharge) : 0;
 
   const totals = orderTotals(
     priced.map((p) => p.line),
@@ -575,38 +577,55 @@ export default function NewOrderPage() {
               </fieldset>
 
               <div className="grid gap-4 sm:grid-cols-2">
-                <Field
-                  label="Delivery charge (৳)"
-                  hint={
-                    chargeOverride === null ? (
-                      <>
-                        {zone.zoneName}:{" "}
-                        {effectiveType === "STANDARD"
-                          ? `free over ${formatCurrency(zone.minOrderForFreeDelivery)}, else ${formatCurrency(zone.standardDeliveryFee)}`
-                          : effectiveType === "EXPRESS"
-                            ? `express ${formatCurrency(zone.expressDeliveryFee)}`
-                            : `standard ${formatCurrency(zone.standardDeliveryFee)} + ${formatCurrency(COLD_CHAIN_SURCHARGE)} cold box`}
-                      </>
-                    ) : (
-                      <button type="button" className="font-medium text-brand-primary hover:underline" onClick={() => setChargeOverride(null)}>
-                        Reset to zone default ({formatCurrency(defaultCharge)})
-                      </button>
-                    )
-                  }
-                >
-                  {(id) => (
-                    <input
-                      id={id}
-                      type="number"
-                      min={0}
-                      step={10}
-                      inputMode="numeric"
-                      className={cn(inputClass, "tabular-nums")}
-                      value={deliveryCharge}
-                      onChange={(e) => setChargeOverride(e.target.value === "" ? 0 : Number(e.target.value))}
-                    />
+                <div className="space-y-3">
+                  <Switch
+                    checked={applyDeliveryCharge}
+                    onChange={(on) => {
+                      setApplyDeliveryCharge(on);
+                      if (!on) setChargeOverride(null);
+                    }}
+                    label="Add delivery charge"
+                    description={
+                      applyDeliveryCharge
+                        ? "Included in the order total."
+                        : "Optional. Off by default (৳ 0 delivery fee)."
+                    }
+                  />
+                  {applyDeliveryCharge && (
+                    <Field
+                      label="Delivery charge (৳)"
+                      hint={
+                        chargeOverride === null ? (
+                          <>
+                            {zone.zoneName}:{" "}
+                            {effectiveType === "STANDARD"
+                              ? `free over ${formatCurrency(zone.minOrderForFreeDelivery)}, else ${formatCurrency(zone.standardDeliveryFee)}`
+                              : effectiveType === "EXPRESS"
+                                ? `express ${formatCurrency(zone.expressDeliveryFee)}`
+                                : `standard ${formatCurrency(zone.standardDeliveryFee)} + ${formatCurrency(COLD_CHAIN_SURCHARGE)} cold box`}
+                          </>
+                        ) : (
+                          <button type="button" className="font-medium text-brand-primary hover:underline" onClick={() => setChargeOverride(null)}>
+                            Reset to zone default ({formatCurrency(defaultCharge)})
+                          </button>
+                        )
+                      }
+                    >
+                      {(id) => (
+                        <input
+                          id={id}
+                          type="number"
+                          min={0}
+                          step={10}
+                          inputMode="numeric"
+                          className={cn(inputClass, "tabular-nums")}
+                          value={deliveryCharge}
+                          onChange={(e) => setChargeOverride(e.target.value === "" ? 0 : Number(e.target.value))}
+                        />
+                      )}
+                    </Field>
                   )}
-                </Field>
+                </div>
                 <Field label="Notes for packing and delivery" hint="Printed on the challan.">
                   {(id) => (
                     <textarea
@@ -622,7 +641,12 @@ export default function NewOrderPage() {
               </div>
 
               <fieldset>
-                <legend className="mb-1.5 text-sm font-medium text-apptext-primary">Payment method</legend>
+                <div className="mb-1.5 flex items-center justify-between gap-2">
+                  <legend className="text-sm font-medium text-apptext-primary">Payment method</legend>
+                  <Link href="/settings/payments" className="text-xs font-medium text-brand-primary hover:underline">
+                    Manage payment methods
+                  </Link>
+                </div>
                 <div className="grid gap-2 sm:grid-cols-2">
                   {methods.map((m) => {
                     const creditDisabled = m.id === "CREDIT" && customer !== null && customer.creditLimit <= 0;
@@ -672,21 +696,36 @@ export default function NewOrderPage() {
               <dl className="space-y-1.5 text-sm">
                 <SumRow label={`Subtotal (${priced.length} ${priced.length === 1 ? "line" : "lines"})`} value={formatCurrency(totals.subtotal)} />
                 <SumRow label="Discount" value={`− ${formatCurrency(totals.discount)}`} tone={totals.discount > 0 ? "text-emerald-700" : undefined} />
-                <SumRow label={`Delivery (${DELIVERY_TYPE_META[effectiveType].label.toLowerCase()})`} value={deliveryCharge === 0 ? "Free" : formatCurrency(deliveryCharge)} />
+                {applyDeliveryCharge && (
+                  <SumRow label={`Delivery (${DELIVERY_TYPE_META[effectiveType].label.toLowerCase()})`} value={deliveryCharge === 0 ? "Free" : formatCurrency(deliveryCharge)} />
+                )}
                 <div className="flex items-baseline justify-between border-t border-slate-200 pt-2">
                   <dt className="font-semibold text-apptext-primary">Grand total</dt>
                   <dd className="text-xl font-bold tabular-nums text-brand-primary">{formatCurrency(totals.grandTotal)}</dd>
                 </div>
-                <div className="flex justify-between text-xs text-apptext-secondary">
-                  <dt>Gross margin on goods</dt>
-                  <dd className={cn("tabular-nums font-medium", margin < 0 ? "text-rose-600" : "text-emerald-700")}>
-                    {formatCurrency(margin)} · {marginPct.toFixed(1)}%
-                  </dd>
-                </div>
-                <div className="flex justify-between text-xs text-apptext-secondary">
-                  <dt>COGS</dt>
-                  <dd className="tabular-nums">{formatCurrency(cogs)}</dd>
-                </div>
+                <label className="flex cursor-pointer items-center gap-2 pt-1 text-xs text-apptext-secondary select-none">
+                  <input
+                    type="checkbox"
+                    className="size-3.5 rounded border-slate-300 text-brand-primary focus:ring-brand-blue"
+                    checked={showProfitDetails}
+                    onChange={(e) => setShowProfitDetails(e.target.checked)}
+                  />
+                  Show margin &amp; COGS
+                </label>
+                {showProfitDetails && (
+                  <>
+                    <div className="flex justify-between text-xs text-apptext-secondary">
+                      <dt>Gross margin on goods</dt>
+                      <dd className={cn("tabular-nums font-medium", margin < 0 ? "text-rose-600" : "text-emerald-700")}>
+                        {formatCurrency(margin)} · {marginPct.toFixed(1)}%
+                      </dd>
+                    </div>
+                    <div className="flex justify-between text-xs text-apptext-secondary">
+                      <dt title="Cost of Goods Sold — purchase cost of these items">COGS (purchase cost)</dt>
+                      <dd className="tabular-nums">{formatCurrency(cogs)}</dd>
+                    </div>
+                  </>
+                )}
               </dl>
 
               {customer && isCredit && credit && (
@@ -879,6 +918,15 @@ function LineEditor({
   const countName = table.countUnit.name;
   const ownPackTiers = table.countUnit.id === level.id && level.id !== sale.id;
 
+  const unitCost = round2(item.costPrice * level.factor);
+  const unitSale = round2(line.unitPrice * (1 - p.discountPct / 100));
+  const unitBaseSale = level.factor > 0 ? round2(unitSale / level.factor) : unitSale;
+  const lineProfit = round2(line.lineTotal - line.cogsCost);
+  const profitPct = line.lineTotal > 0 ? (lineProfit / line.lineTotal) * 100 : 0;
+  const remainingBase = stock.free - stock.ordered;
+  const packQtyInStock = sale.factor > 1 ? Math.floor(stock.sellable / sale.factor) : null;
+  const remPackLabel = sale.factor > 1 && remainingBase >= 0 ? formatQty(remainingBase, item, "sale") : null;
+
   return (
     <li className="rounded-xl border border-slate-200 p-3">
       <div className="flex items-start justify-between gap-3">
@@ -894,7 +942,11 @@ function LineEditor({
             {item.isPrescriptionRequired && <Badge className="border-slate-200 bg-slate-50 text-slate-600">Rx</Badge>}
           </p>
           <p className="text-xs text-apptext-secondary">
-            {packLabel(item)} · {formatCurrency(line.unitPrice)} per {unit.toLowerCase()}
+            {level.isBase ? `Selling per ${base.toLowerCase()}` : `Selling per ${unit.toLowerCase()} (×${level.factor.toLocaleString("en-US")} ${pluralUnit(base, level.factor).toLowerCase()})`}
+            {" · "}
+            {formatCurrency(unitSale)}/{unit.toLowerCase()}
+            {!level.isBase && ` (${formatCurrency(unitBaseSale)}/${base.toLowerCase()})`}
+            {level.isBase && sale.factor > 1 && ` · ${packLabel(item)}`}
           </p>
         </div>
         <button
@@ -909,7 +961,9 @@ function LineEditor({
 
       <div className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-[auto_auto_minmax(0,1fr)_auto] sm:items-end">
         <div>
-          <span className="mb-1.5 block text-xs font-medium text-apptext-secondary">Quantity</span>
+          <span className="mb-1.5 block text-xs font-medium text-apptext-secondary">
+            Quantity ({pluralUnit(unit, line.quantity).toLowerCase()})
+          </span>
           <div className="flex items-center">
             <button
               type="button"
@@ -956,7 +1010,7 @@ function LineEditor({
                 <Tag className="size-3.5 shrink-0" aria-hidden />
                 <span>
                   {tierRangeLabel(tier, countName).toLowerCase()}: {p.discountPct > 0 ? `${p.discountPct}% off` : "list price"}
-                  <span className="text-apptext-secondary"> · {formatCurrency(round2(line.unitPrice * (1 - p.discountPct / 100)))}/{unit.toLowerCase()}</span>
+                  <span className="text-apptext-secondary"> · {formatCurrency(unitSale)}/{unit.toLowerCase()}</span>
                 </span>
               </p>
             </>
@@ -985,17 +1039,23 @@ function LineEditor({
         </div>
       </div>
 
-      <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
-        {!level.isBase && (
-          <span className="rounded-md bg-surface px-1.5 py-0.5 font-medium tabular-nums text-apptext-primary">
-            = {qtyText(lineBase, base)}
-            {level.id !== sale.id && sale.factor > 1 && ` (${Number.isInteger(saleEquivalent) ? saleEquivalent : saleEquivalent.toFixed(2)} ${sale.name.toLowerCase()})`}
+      {/* Stock & unit count */}
+      <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs">
+        <span className="rounded-md bg-brand-light/60 px-2 py-0.5 font-medium tabular-nums text-brand-primary">
+          {qtyText(line.quantity, unit)} = {qtyText(lineBase, base)}
+          {!level.isBase && level.id !== sale.id && sale.factor > 1 && ` (${Number.isInteger(saleEquivalent) ? saleEquivalent : saleEquivalent.toFixed(2)} ${sale.name.toLowerCase()})`}
+        </span>
+        <span className={cn("tabular-nums", overSellable ? "text-rose-600" : overFree ? "text-amber-700" : "text-apptext-secondary")}>
+          Stock: <strong className="font-semibold text-apptext-primary">{qtyText(stock.sellable, base)}</strong>
+          {packQtyInStock !== null && ` (${formatQty(stock.sellable, item, "sale")})`}
+          {stock.reserved > 0 && ` · ${qtyText(stock.reserved, base)} reserved`}
+        </span>
+        {!overFree && (
+          <span className="tabular-nums text-apptext-secondary">
+            After order: <strong className="font-medium text-apptext-primary">{qtyText(Math.max(0, remainingBase), base)}</strong>
+            {remPackLabel && remainingBase > 0 && ` (${remPackLabel})`}
           </span>
         )}
-        <span className={cn("tabular-nums", overSellable ? "text-rose-600" : overFree ? "text-amber-700" : "text-apptext-secondary")}>
-          {formatQty(stock.sellable, item, "sale")} sellable
-          {stock.reserved > 0 && ` · ${formatQty(stock.reserved, item, "sale")} reserved by open orders`}
-        </span>
         {overSellable ? (
           <span className="flex items-center gap-1 font-medium text-rose-600">
             <TriangleAlert className="size-3.5" aria-hidden />
@@ -1004,7 +1064,7 @@ function LineEditor({
         ) : overFree ? (
           <span className="flex items-center gap-1 font-medium text-amber-700">
             <TriangleAlert className="size-3.5" aria-hidden />
-            Exceeds free stock ({formatQty(stock.free, item, "sale")})
+            Exceeds free stock ({qtyText(stock.free, base)})
           </span>
         ) : null}
         {belowMin && <span className="font-medium text-amber-700">Minimum order is {item.minOrderQty}</span>}
@@ -1016,6 +1076,31 @@ function LineEditor({
           </span>
         )}
       </div>
+
+      {/* Cost / Sale / Profit breakdown */}
+      <dl className="mt-2.5 grid grid-cols-3 gap-2 rounded-lg bg-surface px-3 py-2 text-xs">
+        <div>
+          <dt className="text-apptext-secondary">Cost (kina)</dt>
+          <dd className="font-semibold tabular-nums text-apptext-primary">
+            {formatCurrency(line.cogsCost)}
+            <span className="ml-1 font-normal text-slate-500">({formatCurrency(unitCost)}/{unit.toLowerCase()})</span>
+          </dd>
+        </div>
+        <div>
+          <dt className="text-apptext-secondary">Sale</dt>
+          <dd className="font-semibold tabular-nums text-apptext-primary">
+            {formatCurrency(line.lineTotal)}
+            <span className="ml-1 font-normal text-slate-500">({formatCurrency(unitSale)}/{unit.toLowerCase()})</span>
+          </dd>
+        </div>
+        <div className="text-right">
+          <dt className="text-apptext-secondary">Profit</dt>
+          <dd className={cn("font-semibold tabular-nums", lineProfit > 0 ? "text-emerald-700" : lineProfit < 0 ? "text-rose-600" : "text-apptext-secondary")}>
+            {lineProfit > 0 ? "+" : ""}{formatCurrency(lineProfit)}
+            <span className="ml-1 font-normal">({profitPct.toFixed(1)}%)</span>
+          </dd>
+        </div>
+      </dl>
     </li>
   );
 }

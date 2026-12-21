@@ -12,9 +12,9 @@ type Credit = AppSettings["credit"];
 
 const CHANNEL_META: Record<PaymentChannel, { icon: React.ElementType; refLabel?: string; placeholder?: string; hint: string }> = {
   CASH: { icon: Banknote, hint: "Rider collects cash at the door and settles at day end." },
-  BKASH: { icon: Smartphone, refLabel: "Merchant number", placeholder: "01711-000000", hint: "Customers pay to your bKash merchant wallet." },
-  NAGAD: { icon: Smartphone, refLabel: "Merchant number", placeholder: "01711-000000", hint: "Customers pay to your Nagad business wallet." },
-  BANK: { icon: Building, refLabel: "Bank and account no.", placeholder: "DBBL 104.110.00000", hint: "Transfer or cheque deposit; confirmed by accounts." },
+  BKASH: { icon: Smartphone, refLabel: "Merchant number", placeholder: "Enter your bKash number", hint: "Turn on and enter your bKash wallet number." },
+  NAGAD: { icon: Smartphone, refLabel: "Merchant number", placeholder: "Enter your Nagad number", hint: "Turn on and enter your Nagad wallet number." },
+  BANK: { icon: Building, refLabel: "Bank and account no.", placeholder: "Enter bank name and account no.", hint: "Transfer or cheque deposit; confirmed by accounts." },
   CREDIT: { icon: CreditCard, hint: "Order is added to the customer's due balance." },
 };
 
