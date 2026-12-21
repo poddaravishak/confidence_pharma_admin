@@ -124,6 +124,7 @@ export const inventoryApi = baseApi.injectEndpoints({
         warehouseId: string;
         reference?: string;
         supplierId?: string;
+        movementType?: "PURCHASE_IN" | "OPENING_STOCK";
         note?: string;
         lines: Array<{
           itemId: string;

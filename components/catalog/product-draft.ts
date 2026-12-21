@@ -532,9 +532,7 @@ export function validate(
     const owh = ctx.warehouses.find((w) => w.id === d.openingWarehouseId);
     if (!owh) err("openingWarehouseId", "opening", "Choose the warehouse receiving the opening stock.");
     else if (d.isColdChain && !owh.hasColdRoom) err("openingWarehouseId", "opening", `${owh.name} has no cold room for cold-chain stock.`);
-    if (!d.openingBatch.trim()) err("openingBatch", "opening", "Enter the batch number.");
-    if (!d.openingMfg) err("openingMfg", "opening", "Enter the manufacturing date.");
-    else if (d.openingMfg > DEMO_TODAY) err("openingMfg", "opening", "Manufacturing date cannot be in the future.");
+    if (d.openingMfg && d.openingMfg > DEMO_TODAY) err("openingMfg", "opening", "Manufacturing date cannot be in the future.");
     if (!d.openingExpiry) err("openingExpiry", "opening", "Enter the expiry date.");
     else if (d.openingMfg && d.openingExpiry <= d.openingMfg) err("openingExpiry", "opening", "Expiry must be after the manufacturing date.");
     else if (d.openingExpiry <= DEMO_TODAY) err("openingExpiry", "opening", "Expiry date must be in the future.");
@@ -646,13 +644,13 @@ export function buildItem(
   };
 }
 
-export function buildOpening(d: ProductDraft, x: Derived): OpeningStockInput | undefined {
+export function buildOpening(d: ProductDraft, x: Derived, sku?: string): OpeningStockInput | undefined {
   if (!d.openingEnabled || x.openingBase <= 0) return undefined;
   return {
     warehouseId: d.openingWarehouseId,
-    batchNumber: d.openingBatch.trim().toUpperCase(),
+    batchNumber: d.openingBatch.trim().toUpperCase() || `OPEN-${(sku || "ITEM").toUpperCase()}`,
     location: d.defaultLocation.trim() || "Receiving bay",
-    manufacturingDate: d.openingMfg,
+    manufacturingDate: d.openingMfg.trim() || DEMO_TODAY,
     expiryDate: d.openingExpiry,
     quantity: x.openingBase,
     unitCost: orZero(x.openingCost),

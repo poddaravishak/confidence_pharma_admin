@@ -95,6 +95,8 @@ export interface ReceiveStockInput {
   /** Supplier invoice / challan number — stored on the batch and every ledger entry. */
   reference: string;
   supplierId?: string;
+  /** Defaults to PURCHASE_IN. Use OPENING_STOCK for in-house stock with no supplier. */
+  movementType?: "PURCHASE_IN" | "OPENING_STOCK";
   note?: string;
   lines: ReceiveLineInput[];
   /**
@@ -663,12 +665,13 @@ export function InventoryProvider({ children }: { children: React.ReactNode }) {
 
   /* ---------- goods receipt ---------- */
 
-  const receiveStock: InventoryContextValue["receiveStock"] = ({ warehouseId, reference, note, lines, localOnly }) => {
+  const receiveStock: InventoryContextValue["receiveStock"] = ({ warehouseId, reference, movementType, note, lines, localOnly }) => {
     // Callers validate; a bad line here is a programming error, so refuse the whole receipt.
     const valid = lines;
     if (valid.length === 0 || valid.some((l) => !itemById[l.itemId] || l.quantity <= 0 || !l.batchNumber.trim() || !l.expiryDate))
       return null;
-    const ref = reference.trim() || next("GRN-2611-");
+    const isInHouse = movementType === "OPENING_STOCK";
+    const ref = reference.trim() || next(isInHouse ? "INH-" : "GRN-2611-");
     const today = nowIso().slice(0, 10);
 
     const created: StockBatch[] = [];
@@ -719,7 +722,7 @@ export function InventoryProvider({ children }: { children: React.ReactNode }) {
         itemId: l.itemId,
         batchId,
         warehouseId,
-        type: "PURCHASE_IN",
+        type: movementType ?? "PURCHASE_IN",
         quantity: l.quantity,
         unitCost: l.unitCost,
         reference: ref,
@@ -749,6 +752,7 @@ export function InventoryProvider({ children }: { children: React.ReactNode }) {
       void receiveStockMut({
         warehouseId,
         reference: ref,
+        movementType,
         note,
         lines: valid.map((l) => ({
           itemId: l.itemId,

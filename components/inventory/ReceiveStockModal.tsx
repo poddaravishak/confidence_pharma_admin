@@ -68,7 +68,7 @@ export function ReceiveStockModal({
   onClose: () => void;
   onReceived?: (ids: { poId: string; grnId: string }) => void;
 }) {
-  const { items, itemById, suppliers, supplierById, warehouses, warehouseById, warehouseFilter, batches, notify, updateItem } =
+  const { items, itemById, suppliers, supplierById, warehouses, warehouseById, warehouseFilter, batches, notify, updateItem, receiveStock } =
     useInventory();
   const { receivePurchaseOrder, recordDirectPurchase, recordPayment, purchaseOrders, payments } = usePurchases();
   const { productById, recordPrice } = useCatalog();
@@ -85,8 +85,9 @@ export function ReceiveStockModal({
     }
   }, [po?.warehouseId, warehouses, warehouseId, primaryWhId, warehouseFilter]);
   const [supplierId, setSupplierId] = useState(
-    po?.supplierId ?? (initialItemId && itemById[initialItemId]?.supplierId) ?? suppliers[0]?.id ?? ""
+    po?.supplierId ?? (initialItemId && itemById[initialItemId]?.supplierId) ?? ""
   );
+  const isInHouse = !po && !supplierId;
   const [reference, setReference] = useState("");
   const [date, setDate] = useState(PURCHASE_TODAY);
   const [note, setNote] = useState("");
@@ -175,7 +176,7 @@ export function ReceiveStockModal({
         ? { item: "", batch: "", expiry: "", mfg: "", qty: "", rate: "", cold: "", sell: "" }
         : {
             item: !item ? "Choose a product" : "",
-            batch: !l.batchNumber.trim() ? "Enter the batch number from the box" : "",
+            batch: !isInHouse && !l.batchNumber.trim() ? "Enter the batch number from the box" : "",
             expiry: !l.expiryDate
               ? "Enter the expiry date"
               : expDays !== null && expDays <= 0
@@ -218,23 +219,23 @@ export function ReceiveStockModal({
         product, currentSell, sell, mrp, lastCost, lastDate: last?.date, inStock, purchasePrice,
       };
     });
-  }, [lines, itemById, poLineById, batches, warehouseId, warehouse, productById, lastPurchase]);
+  }, [lines, itemById, poLineById, batches, warehouseId, warehouse, productById, lastPurchase, isInHouse]);
 
   const active = rows.filter((r) => !r.skipped);
   const allValid = active.length > 0 && rows.every((r) => r.valid);
   const grandTotal = active.reduce((s, r) => s + r.total, 0);
-  const refError = !reference.trim() ? "Enter the supplier invoice or challan number" : "";
+  const refError = !isInHouse && !reference.trim() ? "Enter the supplier invoice or challan number" : "";
   const dateError = date > PURCHASE_TODAY ? "Receipt date can’t be in the future" : po && date < po.orderDate ? "Before the order date" : "";
 
   /* ---------- payment ---------- */
   const billTotal = round2(grandTotal);
-  const paying = round2(Math.max(0, paidNow || 0));
-  const dueNow = Math.max(0, round2(billTotal - paying));
+  const paying = isInHouse ? 0 : round2(Math.max(0, paidNow || 0));
+  const dueNow = isInHouse ? 0 : Math.max(0, round2(billTotal - paying));
   const paySupplierId = po?.supplierId ?? supplierId;
-  const paySupplier = supplierById[paySupplierId];
+  const paySupplier = paySupplierId ? supplierById[paySupplierId] : undefined;
   const supplierDueBefore = paySupplier ? supplierSummary(paySupplier, purchaseOrders, payments).balance : 0;
   const supplierDueAfter = round2(supplierDueBefore + dueNow);
-  const payError = paying > billTotal ? `Can’t pay more than the bill (${formatCurrency(billTotal)})` : "";
+  const payError = !isInHouse && paying > billTotal ? `Can’t pay more than the bill (${formatCurrency(billTotal)})` : "";
   const methodMeta = PAYMENT_METHOD_META[payMethod];
 
   /** Save the new purchase / selling price on each product (one update per product, last line wins). */
@@ -294,6 +295,42 @@ export function ReceiveStockModal({
   const submit = () => {
     setTouched(true);
     if (!allValid || refError || dateError || payError) return;
+
+    if (isInHouse) {
+      const ym = date.slice(2, 7).replace("-", "");
+      const res = receiveStock({
+        warehouseId,
+        reference: reference.trim(),
+        movementType: "OPENING_STOCK",
+        note: note.trim() || "In-house stock added (no supplier)",
+        lines: active.map((r, idx) => ({
+          itemId: r.item!.id,
+          batchNumber:
+            r.line.batchNumber.trim().toUpperCase() ||
+            `INH-${r.item!.sku}-${ym}-${String(idx + 1).padStart(2, "0")}`,
+          manufacturingDate: r.line.manufacturingDate || undefined,
+          expiryDate: r.line.expiryDate,
+          location: r.line.location.trim() || undefined,
+          quantity: r.base,
+          unitCost: r.level && r.level.factor > 0 ? round4(r.purchasePrice / r.level.factor) : r.purchasePrice,
+        })),
+      });
+      if (!res) {
+        notify("Could not add in-house stock — check the quantities and expiry dates.", "warning");
+        return;
+      }
+      applyPrices(res.reference);
+      const one = active.length === 1 ? active[0] : null;
+      const whCode = warehouse?.code ?? "warehouse";
+      notify(
+        one
+          ? `${res.reference}: ${one.item!.name} +${formatBase(one.base, one.item!)} added to ${whCode} (in-house, no supplier bill).`
+          : `${res.reference}: ${active.length} lines added to ${whCode} (in-house, no supplier bill).`
+      );
+      onClose();
+      return;
+    }
+
     let ids: { poId: string; grnId: string } | null = null;
 
     if (po) {
@@ -376,19 +413,25 @@ export function ReceiveStockModal({
       subtitle={
         po
           ? `${supplierById[po.supplierId]?.name ?? ""} — enter what actually arrived. Leave a line at 0 if it didn’t come in this delivery.`
-          : "Goods that arrived without a purchase order. The supplier bill is recorded so you can track the due."
+          : isInHouse
+            ? "In-house stock added directly to inventory. No supplier, purchase order, or bill is created."
+            : "Goods that arrived without a purchase order. The supplier bill is recorded so you can track the due."
       }
       size="xl"
       onClose={onClose}
       footer={
         <>
           <p className="mr-auto self-center text-sm text-apptext-secondary">
-            {active.length} {active.length === 1 ? "line" : "lines"} · bill{" "}
+            {active.length} {active.length === 1 ? "line" : "lines"} · {isInHouse ? "stock value" : "bill"}{" "}
             <span className="font-semibold tabular-nums text-apptext-primary">{formatCurrency(billTotal)}</span>
-            {billTotal > 0 && (
-              <>
-                {" "}· due <span className="font-semibold tabular-nums text-amber-700">{formatCurrency(dueNow)}</span>
-              </>
+            {isInHouse ? (
+              <span className="ml-1.5 text-emerald-700">· in-house (no supplier bill)</span>
+            ) : (
+              billTotal > 0 && (
+                <>
+                  {" "}· due <span className="font-semibold tabular-nums text-amber-700">{formatCurrency(dueNow)}</span>
+                </>
+              )
             )}
           </p>
           <button onClick={onClose} className={btn.secondary}>
@@ -396,7 +439,7 @@ export function ReceiveStockModal({
           </button>
           <button onClick={submit} className={btn.primary} disabled={touched && (!allValid || !!refError || !!dateError || !!payError)}>
             <PackagePlus className="size-4" aria-hidden />
-            Add to stock
+            {isInHouse ? "Add in-house stock" : "Add to stock"}
           </button>
         </>
       }
@@ -404,12 +447,13 @@ export function ReceiveStockModal({
       <div className="space-y-5">
         {/* Header */}
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-          <Field label="Supplier">
+          <Field label={po ? "Supplier" : "Stock source / supplier"}>
             {(id) =>
               po ? (
                 <input id={id} value={supplierById[po.supplierId]?.name ?? ""} disabled className={inputClass} />
               ) : (
                 <FormSelect id={id} value={supplierId} onChange={(e) => setSupplierId(e.target.value)} className={inputClass}>
+                  <option value="">In-house stock (no supplier)</option>
                   {suppliers.map((s) => (
                     <option key={s.id} value={s.id}>
                       {s.name}
@@ -430,13 +474,13 @@ export function ReceiveStockModal({
               </FormSelect>
             )}
           </Field>
-          <Field label="Supplier invoice / challan no." error={touched ? refError : undefined}>
+          <Field label={isInHouse ? "Reference (optional)" : "Supplier invoice / challan no."} error={touched ? refError : undefined}>
             {(id) => (
               <input
                 id={id}
                 value={reference}
                 onChange={(e) => setReference(e.target.value)}
-                placeholder="e.g. BEX-89012"
+                placeholder={isInHouse ? "e.g. INHOUSE-2026" : "e.g. BEX-89012"}
                 className={cn(inputClass, "font-mono", touched && refError && "border-rose-300")}
               />
             )}
@@ -558,13 +602,13 @@ export function ReceiveStockModal({
                       )
                     }
                   </Field>
-                  <Field label="Batch no." error={e("batch")}>
+                  <Field label="Batch no." hint={isInHouse ? "Optional — auto-generated if empty" : undefined} error={e("batch")}>
                     {(id) => (
                       <input
                         id={id}
                         value={l.batchNumber}
                         onChange={(ev) => setLine(l.key, { batchNumber: ev.target.value.toUpperCase() })}
-                        placeholder="e.g. NPX-2612"
+                        placeholder={isInHouse ? "Auto-generated if empty" : "e.g. NPX-2612"}
                         className={cn(inputClass, "font-mono")}
                       />
                     )}
@@ -662,7 +706,7 @@ export function ReceiveStockModal({
           </button>
         )}
 
-        {(active.length > 0 || !po) && (
+        {!isInHouse && (active.length > 0 || !po) && (
           <PaymentSection
             supplierName={paySupplier?.name ?? "the supplier"}
             bill={billTotal}

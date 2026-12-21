@@ -148,66 +148,84 @@ export function ProductForm({ item, duplicateOf }: { item?: InventoryItem; dupli
   /* ---------- save ---------- */
 
   const allowed = isEdit ? can("catalog", "edit") : can("catalog", "create");
+  const [saving, setSaving] = useState(false);
 
-  const save = (kind: SaveKind) => {
-    if (!allowed) return;
+  const save = async (kind: SaveKind) => {
+    if (!allowed || saving) return;
     const forDraft = kind === "draft";
-    const { errors } = validate(effective, x, ctx, forDraft);
+    const primaryWhId = (warehouses.find((w) => w.isPrimary) ?? warehouses[0])?.id ?? "";
+    const normalized: ProductDraft =
+      !isEdit && effective.openingEnabled && !effective.openingWarehouseId && primaryWhId
+        ? { ...effective, openingWarehouseId: effective.defaultWarehouseId || primaryWhId }
+        : effective;
+    const { errors } = validate(normalized, x, ctx, forDraft);
     if (errors.length) {
       setShowErrors(forDraft ? "draft" : "full");
       notify(`Fix ${errors.length} ${plural("problem", errors.length)} before saving.`, "warning");
       requestAnimationFrame(() => summaryRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }));
       return;
     }
-    const status: DraftStatus = forDraft ? "DRAFT" : effective.status;
-    const id = item?.id ?? `prod-${Date.now().toString(36)}`;
-    const next = buildItem(effective, x, { id, status, existing: item, units });
+    const status: DraftStatus = forDraft ? "DRAFT" : normalized.status;
+    const tempId = item?.id ?? `prod-${Date.now().toString(36)}`;
+    const next = buildItem(normalized, x, { id: tempId, status, existing: item, units });
+    let savedId = tempId;
 
-    if (item) {
-      updateItem(id, next);
-      if (item.costPrice !== next.costPrice || item.sellingPrice !== next.sellingPrice || item.mrp !== next.mrp) {
-        recordPrice(id, {
-          at: new Date().toISOString(),
+    setSaving(true);
+    try {
+      if (item) {
+        updateItem(tempId, next);
+        if (item.costPrice !== next.costPrice || item.sellingPrice !== next.sellingPrice || item.mrp !== next.mrp) {
+          recordPrice(tempId, {
+            at: new Date().toISOString(),
+            by: currentUser?.name ?? "Staff",
+            costPrice: next.costPrice,
+            sellingPrice: next.sellingPrice,
+            mrp: next.mrp,
+            note: `Was ${formatCurrency(item.costPrice)} / ${formatCurrency(item.sellingPrice)} / ${formatCurrency(item.mrp)}`,
+          });
+        }
+      } else {
+        const openingInput = buildOpening(normalized, x, next.sku);
+        const saved = await addItem(next, openingInput);
+        if (!saved) return;
+        savedId = saved.id;
+        recordPrice(savedId, {
+          at: next.createdAt!,
           by: currentUser?.name ?? "Staff",
           costPrice: next.costPrice,
           sellingPrice: next.sellingPrice,
           mrp: next.mrp,
-          note: `Was ${formatCurrency(item.costPrice)} / ${formatCurrency(item.sellingPrice)} / ${formatCurrency(item.mrp)}`,
+          note: "Initial price",
         });
       }
-    } else {
-      addItem(next, buildOpening(effective, x));
-      recordPrice(id, {
-        at: next.createdAt!,
-        by: currentUser?.name ?? "Staff",
-        costPrice: next.costPrice,
-        sellingPrice: next.sellingPrice,
-        mrp: next.mrp,
-        note: "Initial price",
-      });
+      setPackBarcodes(savedId, packBarcodeMap(normalized));
+    } finally {
+      setSaving(false);
     }
-    setPackBarcodes(id, packBarcodeMap(effective));
 
-    const opening = !item && effective.openingEnabled ? `, opening stock ${levelQty(x.openingBase, x.levels[0].name)}` : "";
+    const openingText =
+      !item && normalized.openingEnabled && x.openingBase > 0
+        ? ` · ${levelQty(x.openingBase, x.levels[0].name)} added to stock`
+        : "";
     logAudit(
       item ? "PRODUCT_UPDATED" : "PRODUCT_CREATED",
       "CATALOG",
       `${next.name} (${next.sku}) ${item ? "updated" : "created"} as ${status.toLowerCase()}. ${next.packUnit} ${formatCurrency(
         next.sellingPrice * next.unitsPerPack
-      )}${opening}.`
+      )}${openingText}.`
     );
 
     if (kind === "another") {
-      notify(`${next.name} saved. Add the next product.`);
+      notify(`${next.name} saved${openingText}. Add the next product.`);
       createdUrls.current = new Set();
       const fresh = emptyDraft({
-        brand: effective.brand,
-        category: effective.category,
-        subcategory: effective.subcategory,
-        dosageForm: effective.dosageForm,
-        supplierId: effective.supplierId,
-        defaultWarehouseId: effective.defaultWarehouseId,
-        openingWarehouseId: effective.defaultWarehouseId,
+        brand: normalized.brand,
+        category: normalized.category,
+        subcategory: normalized.subcategory,
+        dosageForm: normalized.dosageForm,
+        supplierId: normalized.supplierId,
+        defaultWarehouseId: normalized.defaultWarehouseId,
+        openingWarehouseId: normalized.defaultWarehouseId || primaryWhId,
       });
       setDraft(fresh);
       setBaseline(JSON.stringify(fresh));
@@ -216,8 +234,8 @@ export function ProductForm({ item, duplicateOf }: { item?: InventoryItem; dupli
       return;
     }
     setBaseline(JSON.stringify(draft));
-    notify(`${next.name} ${item ? "updated" : "added to the catalog"}${status === "DRAFT" ? " as a draft" : ""}.`);
-    router.push(`/catalog/${id}`);
+    notify(`${next.name} ${item ? "updated" : "added to the catalog"}${status === "DRAFT" ? " as a draft" : ""}${openingText}.`);
+    router.push(`/catalog/${savedId}`);
   };
 
   /* ---------- section status for the summary ---------- */
@@ -304,7 +322,7 @@ export function ProductForm({ item, duplicateOf }: { item?: InventoryItem; dupli
             <div className={cn("border-t border-slate-100 lg:block lg:border-t-0", summaryOpen ? "block" : "hidden")}>
               <Summary draft={effective} x={x} sectionState={sectionState} isEdit={isEdit} />
               <div className="hidden space-y-2 border-t border-slate-100 p-4 lg:block">
-                <SaveButtons isEdit={isEdit} allowed={allowed} onSave={save} stacked />
+                <SaveButtons isEdit={isEdit} allowed={allowed} saving={saving} onSave={(k) => void save(k)} stacked />
                 {dirty && <p className="text-center text-xs text-amber-700">Unsaved changes</p>}
               </div>
             </div>
@@ -319,6 +337,7 @@ export function ProductForm({ item, duplicateOf }: { item?: InventoryItem; dupli
           <TiersSection {...sectionProps} />
           <InventorySection
             {...sectionProps}
+            isEdit={isEdit}
             autoSku={autoSku}
             suppliers={suppliers}
             warehouses={warehouses}
@@ -331,7 +350,7 @@ export function ProductForm({ item, duplicateOf }: { item?: InventoryItem; dupli
 
       {/* Mobile action bar */}
       <div className="fixed inset-x-0 bottom-0 z-30 border-t border-slate-200 bg-white/95 px-4 py-3 backdrop-blur lg:hidden">
-        <SaveButtons isEdit={isEdit} allowed={allowed} onSave={save} />
+        <SaveButtons isEdit={isEdit} allowed={allowed} saving={saving} onSave={(k) => void save(k)} />
       </div>
     </div>
   );
@@ -352,25 +371,28 @@ interface SectionProps {
 function SaveButtons({
   isEdit,
   allowed,
+  saving,
   onSave,
   stacked,
 }: {
   isEdit: boolean;
   allowed: boolean;
+  saving?: boolean;
   onSave: (k: SaveKind) => void;
   stacked?: boolean;
 }) {
+  const disabled = !allowed || Boolean(saving);
   return (
     <div className={cn("flex gap-2", stacked ? "flex-col" : "flex-row")}>
-      <button type="button" onClick={() => onSave("save")} disabled={!allowed} className={cn(btn.primary, "flex-1")}>
+      <button type="button" onClick={() => onSave("save")} disabled={disabled} className={cn(btn.primary, "flex-1")}>
         <Save className="size-4" aria-hidden />
-        Save product
+        {saving ? "Saving…" : "Save product"}
       </button>
-      <button type="button" onClick={() => onSave("draft")} disabled={!allowed} className={cn(btn.secondary, "flex-1")}>
+      <button type="button" onClick={() => onSave("draft")} disabled={disabled} className={cn(btn.secondary, "flex-1")}>
         Save as draft
       </button>
       {!isEdit && stacked && (
-        <button type="button" onClick={() => onSave("another")} disabled={!allowed} className={cn(btn.ghost, "w-full")}>
+        <button type="button" onClick={() => onSave("another")} disabled={disabled} className={cn(btn.ghost, "w-full")}>
           <Plus className="size-4" aria-hidden />
           Save & add another
         </button>
@@ -1473,10 +1495,12 @@ function InventorySection({
   x,
   errorFor,
   full,
+  isEdit,
   autoSku,
   suppliers,
   warehouses,
 }: SectionProps & {
+  isEdit: boolean;
   autoSku: string;
   suppliers: ReturnType<typeof useInventory>["suppliers"];
   warehouses: ReturnType<typeof useInventory>["warehouses"];
@@ -1536,7 +1560,32 @@ function InventorySection({
         <Field
           label="Preferred supplier"
           error={errorFor("supplierId")}
-          hint={draft.supplierId ? "Used for reorders and new purchase orders." : "Optional. Leave empty for stock you already have in-house."}
+          hint={
+            draft.supplierId ? (
+              "Used for reorders and new purchase orders."
+            ) : !isEdit && !draft.openingEnabled ? (
+              <span>
+                In-house stock —{" "}
+                <button
+                  type="button"
+                  className="font-medium text-brand-primary underline"
+                  onClick={() => {
+                    const primaryWhId = (warehouses.find((w) => w.isPrimary) ?? warehouses[0])?.id ?? "";
+                    set({
+                      openingEnabled: true,
+                      openingWarehouseId: draft.openingWarehouseId || draft.defaultWarehouseId || primaryWhId,
+                    });
+                    requestAnimationFrame(() => document.getElementById("sec-opening")?.scrollIntoView({ behavior: "smooth", block: "start" }));
+                  }}
+                >
+                  enter opening quantity now
+                </button>{" "}
+                to add stock immediately.
+              </span>
+            ) : (
+              "Optional. Leave empty for stock you already have in-house."
+            )
+          }
         >
           {(id) => (
             <FormSelect id={id} value={draft.supplierId} onChange={(e) => set({ supplierId: e.target.value })} className={cn(inputClass, errorFor("supplierId") && errorRing)}>
@@ -1632,9 +1681,19 @@ function OpeningSection({
     >
       <Switch
         checked={draft.openingEnabled}
-        onChange={(v) => set({ openingEnabled: v })}
-        label="Record opening stock"
-        description="Stock already on the shelf. You can also receive stock later through a purchase."
+        onChange={(v) => {
+          if (v) {
+            const primaryWhId = (warehouses.find((w) => w.isPrimary) ?? warehouses[0])?.id ?? "";
+            const nextWh = draft.openingWarehouseId || draft.defaultWarehouseId || primaryWhId;
+            const ym = (draft.openingMfg || DEMO_TODAY).slice(2, 7).replace("-", "");
+            const nextBatch = draft.openingBatch || `${skuPrefix}-${ym}-${String(Math.floor(100 + Math.random() * 900))}`;
+            set({ openingEnabled: true, openingWarehouseId: nextWh, openingBatch: nextBatch });
+          } else {
+            set({ openingEnabled: false });
+          }
+        }}
+        label="Record opening stock (in-house)"
+        description="Adds this quantity straight into inventory right when you save — no separate stock-in needed."
       />
       {draft.openingEnabled && (
         <>
@@ -1657,7 +1716,7 @@ function OpeningSection({
                 </FormSelect>
               )}
             </Field>
-            <Field label={req("Batch number")} error={errorFor("openingBatch")}>
+            <Field label="Batch number" error={errorFor("openingBatch")} hint="Optional — auto-generated if empty.">
               {(id) => (
                 <div className="flex gap-2">
                   <input
@@ -1673,7 +1732,7 @@ function OpeningSection({
                 </div>
               )}
             </Field>
-            <Field label={req("Manufacturing date")} error={errorFor("openingMfg")}>
+            <Field label="Manufacturing date" error={errorFor("openingMfg")} hint="Optional — defaults to today.">
               {(id) => (
                 <input
                   id={id}
