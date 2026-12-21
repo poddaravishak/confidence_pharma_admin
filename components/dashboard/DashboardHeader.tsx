@@ -4,7 +4,7 @@ import React, { useSyncExternalStore } from "react";
 import Link from "next/link";
 import { PackagePlus, Plus, RotateCcw, Truck } from "lucide-react";
 import { PermissionAction, PermissionModule } from "@/lib/types";
-import { ANALYTICS_TODAY, DateRange } from "@/lib/db/analytics-data";
+import { DateRange, dhakaToday } from "@/lib/analytics/core";
 import { btn } from "@/components/ui";
 import { cn } from "@/lib/utils";
 import { DateRangePicker } from "./DateRangePicker";
@@ -44,6 +44,7 @@ export function DashboardHeader({
   can: (module: PermissionModule, action?: PermissionAction) => boolean;
 }) {
   const hour = useHour();
+  const today = dhakaToday();
   const greeting = hour < 12 ? "Good morning" : hour < 17 ? "Good afternoon" : "Good evening";
   const actions = QUICK_ACTIONS.filter((a) => can(a.module, a.action));
 
@@ -51,7 +52,7 @@ export function DashboardHeader({
     <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
       <div className="min-w-0">
         <p className="text-sm text-apptext-secondary">
-          {longDate(ANALYTICS_TODAY)}
+          {longDate(today)}
           {roleName && <span className="text-apptext-muted"> · {roleName}</span>}
         </p>
         <h1 className="mt-0.5 text-balance text-2xl font-bold tracking-tight text-brand-primary">

@@ -7,6 +7,7 @@ import {
   CheckCircle2,
   ChevronRight,
   ClipboardCheck,
+  MessageSquare,
   PackageSearch,
   PackageX,
   RotateCcw,
@@ -17,13 +18,10 @@ import {
   UserCheck,
 } from "lucide-react";
 import { PermissionModule } from "@/lib/types";
-import { useAppStore } from "@/lib/store/AppStore";
-import { useInventory } from "@/components/inventory/InventoryProvider";
-import { batchState } from "@/lib/inventory";
 import { cn } from "@/lib/utils";
-import { ChartCard } from "@/components/analytics/primitives";
+import type { DashboardSummary } from "@/lib/api/analyticsApi";
+import { CardState, ChartCard } from "@/components/analytics/primitives";
 import { taka } from "@/components/analytics/format";
-import { useInventoryHealth } from "./InventoryHealth";
 
 interface Task {
   id: string;
@@ -39,119 +37,125 @@ interface Task {
   priority: number;
 }
 
-/** Today's to-do list built from live data, filtered to what the role can act on. */
-export function NeedsAttention() {
-  const { customers, orders, returns, riders, can } = useAppStore();
-  const { adjustments, batches } = useInventory();
-  const health = useInventoryHealth();
+const firstNames = (names: string[]) => names.map((n) => n.split(" (")[0]).join(", ");
 
+/** Today's to-do list from live server counts, filtered to what the role can act on. */
+export function NeedsAttention({
+  summary,
+  can,
+  loading,
+  error,
+  onRetry,
+}: {
+  summary?: DashboardSummary;
+  can: (module: PermissionModule) => boolean;
+  loading?: boolean;
+  error?: string | null;
+  onRetry?: () => void;
+}) {
   const tasks = useMemo(() => {
+    if (!summary) return [];
+    const q = summary.queues;
+    const placed = summary.pipeline.PLACED ?? { count: 0, value: 0 };
+    const packed = summary.pipeline.PACKED ?? { count: 0, value: 0 };
     const list: Task[] = [];
-    const kyc = customers.filter((c) => c.verificationStatus === "PENDING" || c.verificationStatus === "UNDER_REVIEW");
-    if (kyc.length)
+    if (q.kyc.count)
       list.push({
         id: "kyc",
         module: "customers",
         icon: UserCheck,
         tone: "bg-amber-50 text-amber-700",
-        count: kyc.length,
-        title: `KYC ${kyc.length === 1 ? "application" : "applications"} to review`,
-        detail: kyc.map((c) => c.businessName.split(" (")[0]).slice(0, 2).join(", "),
+        count: q.kyc.count,
+        title: `KYC ${q.kyc.count === 1 ? "application" : "applications"} to review`,
+        detail: firstNames(q.kyc.names) || "New customer sign-ups",
         href: "/customers",
         priority: 70,
       });
-    const placed = orders.filter((o) => o.orderStatus === "PLACED");
-    if (placed.length)
+    if (placed.count)
       list.push({
         id: "confirm",
         module: "orders",
         icon: ShoppingCart,
         tone: "bg-brand-light text-brand-primary",
-        count: placed.length,
-        title: `${placed.length === 1 ? "order" : "orders"} waiting for confirmation`,
-        detail: `${taka(placed.reduce((n, o) => n + o.grandTotal, 0))} in new orders`,
+        count: placed.count,
+        title: `${placed.count === 1 ? "order" : "orders"} waiting for confirmation`,
+        detail: `${taka(placed.value)} in new orders`,
         href: "/orders?status=TO_CONFIRM",
         priority: 90,
       });
-    const packed = orders.filter((o) => o.orderStatus === "PACKED");
-    if (packed.length)
+    if (packed.count)
       list.push({
         id: "dispatch",
         module: "delivery",
         icon: Truck,
         tone: "bg-brand-light text-brand-primary",
-        count: packed.length,
-        title: `packed ${packed.length === 1 ? "order" : "orders"} ready to dispatch`,
+        count: packed.count,
+        title: `packed ${packed.count === 1 ? "order" : "orders"} ready to dispatch`,
         detail: "Assign to a delivery run",
         href: "/delivery",
         priority: 60,
       });
-    const toInspect = returns.filter((r) => r.status === "RECEIVED");
-    if (toInspect.length)
+    if (q.toInspect.count)
       list.push({
         id: "inspect",
         module: "returns",
         icon: ClipboardCheck,
         tone: "bg-violet-50 text-violet-700",
-        count: toInspect.length,
-        title: `${toInspect.length === 1 ? "return" : "returns"} awaiting inspection`,
-        detail: `${taka(toInspect.reduce((n, r) => n + r.totalValue, 0))} of goods in the returns bay`,
+        count: q.toInspect.count,
+        title: `${q.toInspect.count === 1 ? "return" : "returns"} awaiting inspection`,
+        detail: `${taka(q.toInspect.value)} of goods in the returns bay`,
         href: "/returns",
         priority: 80,
       });
-    const rmas = returns.filter((r) => r.source === "CUSTOMER_RMA" && r.status === "REQUESTED");
-    if (rmas.length)
+    if (q.rmas.count)
       list.push({
         id: "rma",
         module: "returns",
         icon: RotateCcw,
         tone: "bg-amber-50 text-amber-700",
-        count: rmas.length,
-        title: `customer return ${rmas.length === 1 ? "request" : "requests"} to approve`,
-        detail: rmas.map((r) => r.customerName.split(" (")[0]).slice(0, 2).join(", "),
+        count: q.rmas.count,
+        title: `customer return ${q.rmas.count === 1 ? "request" : "requests"} to approve`,
+        detail: firstNames(q.rmas.names) || "Requested from the customer app",
         href: "/returns",
         priority: 75,
       });
-    const inTransit = returns.filter((r) => r.status === "IN_TRANSIT");
-    if (inTransit.length)
+    if (q.returnsInTransit)
       list.push({
         id: "transit",
         module: "delivery",
         icon: PackageSearch,
         tone: "bg-amber-50 text-amber-700",
-        count: inTransit.length,
-        title: `${inTransit.length === 1 ? "return" : "returns"} in rider custody`,
+        count: q.returnsInTransit,
+        title: `${q.returnsInTransit === 1 ? "return" : "returns"} in rider custody`,
         detail: "Collect at end-of-day settlement",
         href: "/riders?tab=custody",
         priority: 50,
       });
-    const cashRiders = riders.filter((r) => r.cashInHand > 0);
-    if (cashRiders.length)
+    if (q.ridersWithCash.count)
       list.push({
         id: "settle",
         module: "delivery",
         icon: Bike,
         tone: "bg-amber-50 text-amber-700",
-        count: cashRiders.length,
-        title: `${cashRiders.length === 1 ? "rider" : "riders"} with cash to settle`,
-        detail: `${taka(cashRiders.reduce((n, r) => n + r.cashInHand, 0))} in hand`,
+        count: q.ridersWithCash.count,
+        title: `${q.ridersWithCash.count === 1 ? "rider" : "riders"} with cash to settle`,
+        detail: `${taka(q.ridersWithCash.value)} in hand`,
         href: "/riders?tab=settlement",
         priority: 65,
       });
-    const pendingAdj = adjustments.filter((a) => a.status === "PENDING");
-    if (pendingAdj.length)
+    if (q.pendingAdjustments.count)
       list.push({
         id: "adjust",
         module: "inventory",
         icon: ShieldAlert,
         tone: "bg-amber-50 text-amber-700",
-        count: pendingAdj.length,
-        title: `stock ${pendingAdj.length === 1 ? "adjustment needs" : "adjustments need"} approval`,
-        detail: `${taka(pendingAdj.reduce((n, a) => n + Math.abs(a.costImpact), 0))} cost impact`,
+        count: q.pendingAdjustments.count,
+        title: `stock ${q.pendingAdjustments.count === 1 ? "adjustment needs" : "adjustments need"} approval`,
+        detail: `${taka(q.pendingAdjustments.value)} cost impact`,
         href: "/inventory/adjustments?status=PENDING",
         priority: 72,
       });
-    const reorder = health.out.length + health.low.length;
+    const reorder = q.reorder.out + q.reorder.low;
     if (reorder)
       list.push({
         id: "reorder",
@@ -160,58 +164,78 @@ export function NeedsAttention() {
         tone: "bg-rose-50 text-rose-700",
         count: reorder,
         title: "products at or below reorder level",
-        detail: `${health.out.length} out of stock`,
+        detail: `${q.reorder.out} out of stock`,
         href: "/inventory/reorder",
         priority: 68,
       });
-    const expired = batches.filter((b) => b.availableQuantity > 0 && batchState(b) === "EXPIRED").length;
-    if (expired)
+    if (q.expiredBatches)
       list.push({
         id: "expired",
         module: "inventory",
         icon: PackageX,
         tone: "bg-rose-50 text-rose-700",
-        count: expired,
-        title: `expired ${expired === 1 ? "batch" : "batches"} still on the shelf`,
+        count: q.expiredBatches,
+        title: `expired ${q.expiredBatches === 1 ? "batch" : "batches"} still on the shelf`,
         detail: "Quarantine and dispose",
         href: "/inventory/batches?view=EXPIRED",
         priority: 55,
       });
+    if (q.unreadMessages)
+      list.push({
+        id: "messages",
+        module: "messages",
+        icon: MessageSquare,
+        tone: "bg-sky-50 text-sky-700",
+        count: q.unreadMessages,
+        title: `unread customer ${q.unreadMessages === 1 ? "message" : "messages"}`,
+        detail: "Reply from the inbox",
+        href: "/messages",
+        priority: 58,
+      });
     return list.filter((t) => can(t.module)).sort((a, b) => b.priority - a.priority);
-  }, [customers, orders, returns, riders, adjustments, batches, health, can]);
+  }, [summary, can]);
 
   const total = tasks.reduce((n, t) => n + t.count, 0);
 
   return (
-    <ChartCard title="Needs attention" description={tasks.length ? `${total} items across ${tasks.length} queues` : "Nothing waiting on you"} bodyClassName="px-2 py-2 sm:px-3">
-      {tasks.length ? (
-        <ul className="space-y-0.5">
-          {tasks.map((t) => {
-            const Icon = t.icon;
-            return (
-              <li key={t.id}>
-                <Link href={t.href} className="group flex items-center gap-3 rounded-lg px-2 py-2 transition hover:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-blue">
-                  <span className={cn("rounded-lg p-2", t.tone)}>
-                    <Icon className="size-4" aria-hidden />
-                  </span>
-                  <span className="min-w-0 flex-1">
-                    <span className="block text-sm font-medium text-apptext-primary">
-                      <span className="tabular-nums">{t.count}</span> {t.title}
+    <ChartCard
+      title="Needs attention"
+      description={loading ? "Checking every queue…" : tasks.length ? `${total} items across ${tasks.length} queues` : "Nothing waiting on you"}
+      bodyClassName="px-2 py-2 sm:px-3"
+    >
+      <CardState loading={loading} rows={5} error={error} onRetry={onRetry}>
+        {tasks.length ? (
+          <ul className="space-y-0.5">
+            {tasks.map((t) => {
+              const Icon = t.icon;
+              return (
+                <li key={t.id}>
+                  <Link
+                    href={t.href}
+                    className="group flex items-center gap-3 rounded-lg px-2 py-2 transition hover:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-blue"
+                  >
+                    <span className={cn("rounded-lg p-2", t.tone)}>
+                      <Icon className="size-4" aria-hidden />
                     </span>
-                    <span className="block truncate text-xs text-apptext-secondary">{t.detail}</span>
-                  </span>
-                  <ChevronRight className="size-4 shrink-0 text-slate-300 group-hover:text-brand-primary" aria-hidden />
-                </Link>
-              </li>
-            );
-          })}
-        </ul>
-      ) : (
-        <div className="flex flex-col items-center gap-2 py-10 text-center">
-          <CheckCircle2 className="size-8 text-emerald-600" aria-hidden />
-          <p className="text-sm text-apptext-secondary">All queues are clear.</p>
-        </div>
-      )}
+                    <span className="min-w-0 flex-1">
+                      <span className="block text-sm font-medium text-apptext-primary">
+                        <span className="tabular-nums">{t.count}</span> {t.title}
+                      </span>
+                      <span className="block truncate text-xs text-apptext-secondary">{t.detail}</span>
+                    </span>
+                    <ChevronRight className="size-4 shrink-0 text-slate-300 group-hover:text-brand-primary" aria-hidden />
+                  </Link>
+                </li>
+              );
+            })}
+          </ul>
+        ) : (
+          <div className="flex flex-col items-center gap-2 py-10 text-center">
+            <CheckCircle2 className="size-8 text-emerald-600" aria-hidden />
+            <p className="text-sm text-apptext-secondary">All queues are clear.</p>
+          </div>
+        )}
+      </CardState>
     </ChartCard>
   );
 }

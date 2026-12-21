@@ -2,18 +2,21 @@
 
 import React, { useMemo } from "react";
 import { Clock, PackageMinus, RotateCcw, XCircle } from "lucide-react";
-import { DeliveryPersonnel } from "@/lib/types";
-import { DailyPoint, RiderTotal, Summary, riderTotals } from "@/lib/db/analytics-data";
-import { ChartCard, MiniStat } from "@/components/analytics/primitives";
+import { DailyPoint, RiderInfo, RiderTotal, Summary, riderTotals } from "@/lib/analytics/core";
+import { CardState, ChartCard, MiniStat } from "@/components/analytics/primitives";
 import { DataTable, Column } from "@/components/analytics/DataTable";
 import { num, pct, taka } from "@/components/analytics/format";
 
-export type RiderRow = RiderTotal & { name: string; vehicle: string; cashInHand: number; status: DeliveryPersonnel["status"] };
+export type RiderRow = RiderTotal & { name: string; vehicle: string; cashInHand: number; status: string };
 
-export function useRiderRows(points: DailyPoint[], riders: DeliveryPersonnel[]): RiderRow[] {
+const vehicleLabel = (v: string) => (v === "VAN" ? "Van" : v === "BICYCLE" ? "Bicycle" : "Motorbike");
+
+/** Every rider with their results in the period (riders with no drops show zeros). */
+export function useRiderRows(points: DailyPoint[], riders: RiderInfo[]): RiderRow[] {
   return useMemo(() => {
     const totals = riderTotals(points);
-    return riders.map((r) => {
+    const known = new Set(riders.map((r) => r.id));
+    const rows: RiderRow[] = riders.map((r) => {
       const t = totals.find((x) => x.riderId === r.id);
       return {
         riderId: r.id,
@@ -28,11 +31,14 @@ export function useRiderRows(points: DailyPoint[], riders: DeliveryPersonnel[]):
         partialRate: t?.partialRate ?? 0,
         failedRate: t?.failedRate ?? 0,
         name: r.name,
-        vehicle: r.vehicleType === "VAN" ? "Van" : r.vehicleType === "BICYCLE" ? "Bicycle" : "Motorbike",
+        vehicle: vehicleLabel(r.vehicleType),
         cashInHand: r.cashInHand,
         status: r.status,
       };
     });
+    // A rider removed since still keeps their history.
+    for (const t of totals) if (!known.has(t.riderId)) rows.push({ ...t, name: "Former rider", vehicle: "—", cashInHand: 0, status: "OFF_DUTY" });
+    return rows;
   }, [points, riders]);
 }
 
@@ -66,30 +72,47 @@ export const riderColumns = (opts: { cashInHand?: boolean } = {}): Column<RiderR
     : []),
 ];
 
-export function DeliveryPerformance({ summary, points, riders }: { summary: Summary; points: DailyPoint[]; riders: DeliveryPersonnel[] }) {
+export function DeliveryPerformance({
+  summary,
+  points,
+  riders,
+  loading,
+  error,
+  onRetry,
+}: {
+  summary: Summary;
+  points: DailyPoint[];
+  riders: RiderInfo[];
+  loading?: boolean;
+  error?: string | null;
+  onRetry?: () => void;
+}) {
   const rows = useRiderRows(points, riders);
   const columns = useMemo(() => riderColumns({ cashInHand: true }), []);
   return (
     <ChartCard
       title="Delivery performance"
-      description={`${num(summary.attempts)} delivery attempts in the period`}
+      description={loading ? "Loading deliveries…" : `${num(summary.attempts)} delivery attempts in the period`}
       footerLink={{ href: "/analytics?tab=delivery", label: "Delivery analytics" }}
     >
-      <div className="grid grid-cols-2 gap-2 lg:grid-cols-4">
-        <MiniStat label="On-time delivery" value={pct(summary.onTimeRate)} tone={summary.onTimeRate >= 90 ? "good" : "warning"} icon={Clock} hint="Within promised window" />
-        <MiniStat label="Partial deliveries" value={pct(summary.partialRate)} tone={summary.partialRate > 6 ? "warning" : "default"} icon={PackageMinus} hint={`${num(summary.partial)} orders`} />
-        <MiniStat label="Failed deliveries" value={pct(summary.failedRate)} tone={summary.failedRate > 3 ? "critical" : "default"} icon={XCircle} hint={`${num(summary.failed)} orders`} />
-        <MiniStat label="Return rate" value={pct(summary.returnRate)} tone={summary.returnRate > 2.5 ? "warning" : "default"} icon={RotateCcw} hint="Of gross sales" />
-      </div>
-      <div className="mt-4">
-        <DataTable
-          caption="Deliveries per rider in the selected period"
-          columns={columns}
-          rows={rows}
-          rowKey={(r) => r.riderId}
-          initialSort={{ key: "deliveries", dir: "desc" }}
-        />
-      </div>
+      <CardState loading={loading} rows={5} error={error} onRetry={onRetry}>
+        <div className="grid grid-cols-2 gap-2 lg:grid-cols-4">
+          <MiniStat label="On-time delivery" value={summary.attempts ? pct(summary.onTimeRate) : "—"} tone={!summary.attempts ? "default" : summary.onTimeRate >= 90 ? "good" : "warning"} icon={Clock} hint="Within promised window" />
+          <MiniStat label="Partial deliveries" value={pct(summary.partialRate)} tone={summary.partialRate > 6 ? "warning" : "default"} icon={PackageMinus} hint={`${num(summary.partial)} orders`} />
+          <MiniStat label="Failed deliveries" value={pct(summary.failedRate)} tone={summary.failedRate > 3 ? "critical" : "default"} icon={XCircle} hint={`${num(summary.failed)} orders`} />
+          <MiniStat label="Return rate" value={pct(summary.returnRate)} tone={summary.returnRate > 2.5 ? "warning" : "default"} icon={RotateCcw} hint="Of gross sales" />
+        </div>
+        <div className="mt-4">
+          <DataTable
+            caption="Deliveries per rider in the selected period"
+            columns={columns}
+            rows={rows}
+            rowKey={(r) => r.riderId}
+            initialSort={{ key: "deliveries", dir: "desc" }}
+            emptyText="No riders yet. Add riders under Riders."
+          />
+        </div>
+      </CardState>
     </ChartCard>
   );
 }

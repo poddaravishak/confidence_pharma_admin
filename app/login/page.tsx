@@ -4,6 +4,7 @@ import React, { Suspense, useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { ArrowRight, Eye, EyeOff, Lock, ShieldCheck, Truck, Warehouse, Wallet, ShoppingCart, Crown, Briefcase, Send } from "lucide-react";
 import { useAppStore } from "@/lib/store/AppStore";
+import { demoRoles, demoUsers } from "@/lib/db/rbac-data";
 import { btn, inputClass } from "@/components/ui";
 import { cn } from "@/lib/utils";
 
@@ -24,7 +25,8 @@ const QUICK_USERS = ["usr-01", "usr-02", "usr-03", "usr-04", "usr-06", "usr-07",
 function LoginForm() {
   const router = useRouter();
   const params = useSearchParams();
-  const { users, roleById, login, currentUser, currentRole, hydrated } = useAppStore();
+  const { login, currentUser, currentRole, hydrated } = useAppStore();
+  const demoRoleById = Object.fromEntries(demoRoles.map((r) => [r.id, r]));
   const [email, setEmail] = useState("tcdey@confidencepharma.com.bd");
   const [password, setPassword] = useState("demo1234");
   const [show, setShow] = useState(false);
@@ -52,7 +54,7 @@ function LoginForm() {
 
   /** Quick demo cards sign in with the seed password. */
   const signIn = (userId: string) => {
-    const user = users.find((u) => u.id === userId);
+    const user = demoUsers.find((u) => u.id === userId);
     if (user) void signInWith(user.email, "demo1234");
   };
 
@@ -134,9 +136,9 @@ function LoginForm() {
             <p className="mb-2 text-xs font-semibold uppercase tracking-wider text-slate-400">Quick demo sign-in</p>
             <div className="grid grid-cols-2 gap-2">
               {QUICK_USERS.map((id) => {
-                const u = users.find((x) => x.id === id);
+                const u = demoUsers.find((x) => x.id === id);
                 if (!u) return null;
-                const role = roleById[u.roleId];
+                const role = demoRoleById[u.roleId];
                 const Icon = ROLE_ICON[u.roleId] ?? ShieldCheck;
                 return (
                   <button

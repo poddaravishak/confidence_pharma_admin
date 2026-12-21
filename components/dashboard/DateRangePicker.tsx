@@ -4,7 +4,7 @@ import React, { useEffect, useId, useRef, useState } from "react";
 import { CalendarDays, Check, ChevronDown } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { inputClass } from "@/components/ui";
-import { ANALYTICS_TODAY, DateRange, HISTORY_START, RANGE_PRESETS, resolveRange } from "@/lib/db/analytics-data";
+import { DateRange, RANGE_PRESETS, dhakaToday, historyStart, resolveRange } from "@/lib/analytics/core";
 import { presetLabel, rangeLabel } from "@/components/analytics/format";
 
 /**
@@ -17,12 +17,20 @@ export function DateRangePicker({
   onChange,
   align = "right",
   className,
+  today: todayProp,
+  minDate,
 }: {
   value: DateRange;
   onChange: (r: DateRange) => void;
   align?: "left" | "right";
   className?: string;
+  /** Last selectable day. Defaults to today in Dhaka. */
+  today?: string;
+  /** First selectable day. Defaults to two years back. */
+  minDate?: string;
 }) {
+  const ANALYTICS_TODAY = todayProp ?? dhakaToday();
+  const HISTORY_START = minDate ?? historyStart(ANALYTICS_TODAY);
   const [open, setOpen] = useState(false);
   const [from, setFrom] = useState(value.from);
   const [to, setTo] = useState(value.to);
@@ -54,14 +62,14 @@ export function DateRangePicker({
   };
 
   const pick = (preset: Exclude<DateRange["preset"], "custom">) => {
-    onChange(resolveRange(preset));
+    onChange(resolveRange(preset, undefined, ANALYTICS_TODAY, HISTORY_START));
     setOpen(false);
   };
 
   const applyCustom = (e: React.FormEvent) => {
     e.preventDefault();
     if (!from || !to) return;
-    onChange(resolveRange("custom", { from, to }));
+    onChange(resolveRange("custom", { from, to }, ANALYTICS_TODAY, HISTORY_START));
     setOpen(false);
   };
 
@@ -94,7 +102,7 @@ export function DateRangePicker({
           <ul className="py-0.5">
             {RANGE_PRESETS.map((p) => {
               const active = value.preset === p.id;
-              const r = resolveRange(p.id);
+              const r = resolveRange(p.id, undefined, ANALYTICS_TODAY, HISTORY_START);
               return (
                 <li key={p.id}>
                   <button

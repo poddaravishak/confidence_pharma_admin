@@ -3,10 +3,11 @@
 import React, { useMemo } from "react";
 import Link from "next/link";
 import { CheckCircle2, CircleSlash, PackageCheck, RotateCcw, XCircle } from "lucide-react";
-import { Order, OrderStatus } from "@/lib/types";
+import { OrderStatus } from "@/lib/types";
+import type { DashboardSummary } from "@/lib/api/analyticsApi";
 import { ORDER_STATUS_META } from "@/lib/orders";
 import { cn } from "@/lib/utils";
-import { ChartCard } from "@/components/analytics/primitives";
+import { CardState, ChartCard } from "@/components/analytics/primitives";
 import { takaCompact } from "@/components/analytics/format";
 
 const OPEN_STAGES: OrderStatus[] = ["PLACED", "CONFIRMED", "PROCESSING", "PACKED", "DISPATCHED", "OUT_FOR_DELIVERY"];
@@ -34,14 +35,24 @@ const ORDER_GROUP: Record<OrderStatus, string> = {
   RETURNED: "FAILED",
 };
 
-/** Live order pipeline: open stages as a funnel, closed outcomes as counts. */
-export function OrdersPipeline({ orders }: { orders: Order[] }) {
+/** Live order pipeline (server counts): open stages as a funnel, closed outcomes as counts. */
+export function OrdersPipeline({
+  pipeline,
+  loading,
+  error,
+  onRetry,
+}: {
+  pipeline?: DashboardSummary["pipeline"];
+  loading?: boolean;
+  error?: string | null;
+  onRetry?: () => void;
+}) {
   const stats = useMemo(() => {
     const count = {} as Record<OrderStatus, number>;
     const value = {} as Record<OrderStatus, number>;
-    for (const o of orders) {
-      count[o.orderStatus] = (count[o.orderStatus] ?? 0) + 1;
-      value[o.orderStatus] = (value[o.orderStatus] ?? 0) + o.grandTotal;
+    for (const [status, s] of Object.entries(pipeline ?? {})) {
+      count[status as OrderStatus] = s.count;
+      value[status as OrderStatus] = s.value;
     }
     const open = OPEN_STAGES.reduce((n, s) => n + (count[s] ?? 0), 0);
     const openValue = OPEN_STAGES.reduce((n, s) => n + (value[s] ?? 0), 0);
@@ -49,14 +60,15 @@ export function OrdersPipeline({ orders }: { orders: Order[] }) {
     const attempted = (count.DELIVERED ?? 0) + (count.PARTIALLY_DELIVERED ?? 0) + (count.FAILED_DELIVERY ?? 0);
     const fulfilled = (count.DELIVERED ?? 0) + (count.PARTIALLY_DELIVERED ?? 0);
     return { count, value, open, openValue, max, attempted, fulfilled };
-  }, [orders]);
+  }, [pipeline]);
 
   return (
     <ChartCard
       title="Order pipeline"
-      description={`${stats.open} open orders worth ${takaCompact(stats.openValue)}`}
+      description={loading ? "Loading orders…" : `${stats.open} open orders worth ${takaCompact(stats.openValue)}`}
       footerLink={{ href: "/orders", label: "Manage orders" }}
     >
+      <CardState loading={loading} rows={6} error={error} onRetry={onRetry}>
       <ol className="space-y-2" aria-label="Open orders by stage">
         {OPEN_STAGES.map((s) => {
           const n = stats.count[s] ?? 0;
@@ -100,6 +112,7 @@ export function OrdersPipeline({ orders }: { orders: Order[] }) {
           ))}
         </ul>
       </div>
+      </CardState>
     </ChartCard>
   );
 }

@@ -13,7 +13,6 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import { SeriesRow } from "@/lib/db/analytics-data";
 import { ChartFrame, ChartLegend, ChartTooltip } from "./primitives";
 import { CHROME, activeDot, gridProps, xAxisProps, yAxisProps } from "./theme";
 import { dayLabel, monthLabel, taka, takaCompact } from "./format";
@@ -32,7 +31,10 @@ export interface SeriesDef {
 export type ChartRow = { label: string };
 
 /** Label rows from bucketed history for the x axis. */
-export function labelRows(rows: SeriesRow[], granularity: "day" | "week" | "month"): (SeriesRow & { label: string; tooltipLabel: string })[] {
+export function labelRows<R extends { key: string; from: string; incomplete: boolean }>(
+  rows: R[],
+  granularity: "day" | "week" | "month"
+): (R & { label: string; tooltipLabel: string })[] {
   return rows.map((r) => ({
     ...r,
     label: granularity === "month" ? monthLabel(r.key) : dayLabel(r.from),

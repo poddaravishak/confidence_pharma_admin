@@ -246,41 +246,41 @@ export function InventoryProvider({ children }: { children: React.ReactNode }) {
   const [createProductMut] = useCreateProductMutation();
   const [updateProductMut] = useUpdateProductMutation();
 
-  // Every item carries its full unit ladder (base unit + pack conversions).
-  const [items, setItems] = useState<InventoryItem[]>(() => inventoryItems.map(withCatalogDefaults));
-  const [warehouses, setWarehouses] = useState<Warehouse[]>(seedWarehouses);
-  const [batches, setBatches] = useState<StockBatch[]>(stockBatches);
-  const [movements, setMovements] = useState<StockMovement[]>(stockMovements);
-  const [adjustments, setAdjustments] = useState<StockAdjustment[]>(stockAdjustments);
-  const [counts, setCounts] = useState<StockCount[]>(stockCounts);
-  const [transfers, setTransfers] = useState<StockTransfer[]>(stockTransfers);
-  const [suppliers, setSuppliers] = useState<Supplier[]>(inventorySuppliers);
+  // Start empty so empty DB tables never flash demo data.
+  const [items, setItems] = useState<InventoryItem[]>([]);
+  const [warehouses, setWarehouses] = useState<Warehouse[]>([]);
+  const [batches, setBatches] = useState<StockBatch[]>([]);
+  const [movements, setMovements] = useState<StockMovement[]>([]);
+  const [adjustments, setAdjustments] = useState<StockAdjustment[]>([]);
+  const [counts, setCounts] = useState<StockCount[]>([]);
+  const [transfers, setTransfers] = useState<StockTransfer[]>([]);
+  const [suppliers, setSuppliers] = useState<Supplier[]>([]);
   const [warehouseFilter, setWarehouseFilter] = useState<WarehouseFilter>("ALL");
   const [toasts, setToasts] = useState<Toast[]>([]);
 
   useEffect(() => {
-    if (prodQuery.data?.items?.length) setItems(prodQuery.data.items.map(apiProductToItem).map(withCatalogDefaults));
+    if (prodQuery.data?.items) setItems(prodQuery.data.items.map(apiProductToItem).map(withCatalogDefaults));
   }, [prodQuery.data]);
   useEffect(() => {
-    if (whQuery.data?.length) setWarehouses(whQuery.data);
+    if (whQuery.data) setWarehouses(whQuery.data);
   }, [whQuery.data]);
   useEffect(() => {
-    if (supQuery.data?.items?.length) setSuppliers(supQuery.data.items);
+    if (supQuery.data?.items) setSuppliers(supQuery.data.items);
   }, [supQuery.data]);
   useEffect(() => {
-    if (batchQuery.data?.items?.length) setBatches(batchQuery.data.items);
+    if (batchQuery.data?.items) setBatches(batchQuery.data.items);
   }, [batchQuery.data]);
   useEffect(() => {
-    if (moveQuery.data?.items?.length) setMovements(moveQuery.data.items);
+    if (moveQuery.data?.items) setMovements(moveQuery.data.items);
   }, [moveQuery.data]);
   useEffect(() => {
-    if (adjQuery.data?.items?.length) setAdjustments(adjQuery.data.items);
+    if (adjQuery.data?.items) setAdjustments(adjQuery.data.items);
   }, [adjQuery.data]);
   useEffect(() => {
-    if (countQuery.data?.items?.length) setCounts(countQuery.data.items);
+    if (countQuery.data?.items) setCounts(countQuery.data.items);
   }, [countQuery.data]);
   useEffect(() => {
-    if (trfQuery.data?.items?.length) setTransfers(trfQuery.data.items);
+    if (trfQuery.data?.items) setTransfers(trfQuery.data.items);
   }, [trfQuery.data]);
 
   const seq = useRef(100);

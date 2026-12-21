@@ -1,5 +1,3 @@
-import type { CategoryKey } from "@/lib/db/analytics-data";
-
 /**
  * Chart colour roles, adapted from the dataviz method to the Confidence Pharma
  * brand and checked with its palette validator (light surface #FFFFFF):
@@ -27,12 +25,20 @@ export const STATUS = {
   neutral: "#94A3B8",
 } as const;
 
-export const CATEGORY_COLORS: Record<CategoryKey, string> = {
+export const CATEGORY_COLORS: Record<string, string> = {
   Allopathic: "#1752B8",
   Surgical: "#EA6A1F",
   Diagnostic: "#0799E6",
   "IV Fluids": "#7C5CD6",
 };
+
+/** Extra colours, in order, for categories added in the catalog. */
+const CATEGORY_PALETTE = ["#1752B8", "#EA6A1F", "#0799E6", "#7C5CD6", "#16A34A", "#DB2777", "#CA8A04", "#0F766E", "#9333EA", "#64748B"];
+
+/** Colour for a category: the brand colour for the known ones, then a stable palette by list position. */
+export function categoryColor(name: string, index = 0): string {
+  return CATEGORY_COLORS[name] ?? CATEGORY_PALETTE[index % CATEGORY_PALETTE.length];
+}
 
 /** Ordinal rose ramp for dues aging (light → dark = older), validated with --ordinal. */
 export const AGING_COLORS = ["#FB7185", "#E11D48", "#BE123C", "#881337"] as const;

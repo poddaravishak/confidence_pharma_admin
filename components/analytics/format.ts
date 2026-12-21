@@ -1,5 +1,5 @@
 import { formatCurrency } from "@/lib/utils";
-import { DateRange, RANGE_PRESETS, rangeLength } from "@/lib/db/analytics-data";
+import { DateRange, RANGE_PRESETS, rangeLength } from "@/lib/analytics/core";
 
 /** Whole-taka currency with Bangladeshi digit grouping (৳12,34,567). */
 export const taka = (n: number) => formatCurrency(Math.round(n));
@@ -65,3 +65,14 @@ export function compareLabel(r: DateRange): string {
   const n = rangeLength(r);
   return n === 1 ? "vs previous day" : `vs previous ${n} days`;
 }
+
+/** Stock in packs plus loose units, e.g. "12 Box + 30 Tablet" or "450 Tablet". */
+export function stockText(base: number, u: { unitsPerPack: number; packUnit: string; baseUnit: string }): string {
+  const per = Math.max(1, u.unitsPerPack || 1);
+  if (per === 1 || !u.packUnit) return `${num(base)} ${u.baseUnit || "units"}`;
+  const packs = Math.floor(Math.abs(base) / per) * Math.sign(base);
+  const loose = base - packs * per;
+  if (!packs) return `${num(loose)} ${u.baseUnit}`;
+  return loose ? `${num(packs)} ${u.packUnit} + ${num(loose)} ${u.baseUnit}` : `${num(packs)} ${u.packUnit}`;
+}
+

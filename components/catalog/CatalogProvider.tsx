@@ -137,24 +137,24 @@ export function CatalogProvider({ children }: { children: React.ReactNode }) {
   const [deleteDosageFormMut] = useDeleteDosageFormMutation();
   const [recordPriceMut] = useRecordPriceChangeMutation();
 
-  const [categories, setCategories] = useState<Category[]>(catalogCategories);
-  const [brands, setBrands] = useState<CatalogBrand[]>(catalogBrands);
-  const [units, setUnits] = useState<CatalogUnit[]>(catalogUnits);
-  const [dosageForms, setDosageForms] = useState<DosageForm[]>(seedDosageForms);
+  const [categories, setCategories] = useState<Category[]>([]);
+  const [brands, setBrands] = useState<CatalogBrand[]>([]);
+  const [units, setUnits] = useState<CatalogUnit[]>([]);
+  const [dosageForms, setDosageForms] = useState<DosageForm[]>([]);
   const [packBarcodes, setPackBarcodeState] = useState<Record<string, Record<string, string>>>({});
   const [priceHistory, setPriceHistory] = useState<Record<string, PriceChange[]>>({});
 
   useEffect(() => {
-    if (catQuery.data?.items?.length) setCategories(catQuery.data.items);
+    if (catQuery.data?.items) setCategories(catQuery.data.items);
   }, [catQuery.data]);
   useEffect(() => {
-    if (brandQuery.data?.items?.length) setBrands(brandQuery.data.items);
+    if (brandQuery.data?.items) setBrands(brandQuery.data.items);
   }, [brandQuery.data]);
   useEffect(() => {
-    if (unitQuery.data?.items?.length) setUnits(unitQuery.data.items);
+    if (unitQuery.data?.items) setUnits(unitQuery.data.items);
   }, [unitQuery.data]);
   useEffect(() => {
-    if (dosageQuery.data?.items?.length) setDosageForms(dosageQuery.data.items);
+    if (dosageQuery.data?.items) setDosageForms(dosageQuery.data.items);
   }, [dosageQuery.data]);
 
   const products = useMemo(() => items.map(withCatalogDefaults), [items]);

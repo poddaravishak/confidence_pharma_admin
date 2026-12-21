@@ -1,118 +1,182 @@
 "use client";
 
-import React from "react";
-import { mockSearchIntelligence } from "@/lib/db/mock-data";
-import { Search, Sparkles, AlertTriangle, TrendingUp, Download } from "lucide-react";
-import { Pagination, usePagination } from "@/components/ui/pagination";
+import React, { useState } from "react";
+import Link from "next/link";
+import { ArrowLeft, PackagePlus, Search, SearchX, Tags } from "lucide-react";
+import { useAppStore } from "@/lib/store/AppStore";
+import { analyticsApi, useSearchTermsQuery, type SearchTerm } from "@/lib/api/analyticsApi";
+import { apiErrorMessage } from "@/lib/api/types";
+import { useDebounced } from "@/lib/hooks/useDebounced";
+import { Badge, FilterPills, PageHeader, SearchInput, btn } from "@/components/ui";
+import { DateRangePicker } from "@/components/dashboard/DateRangePicker";
+import { ChartCard, KpiCard, KpiSkeleton } from "@/components/analytics/primitives";
+import { DataTable, Column, useCsvExport, useServerTable } from "@/components/analytics/DataTable";
+import { useReportRange } from "@/components/analytics/useReport";
+import { num, pct, rangeLabel } from "@/components/analytics/format";
+import { MiniStatGrid, fileStamp } from "@/components/analytics/tabs/shared";
+import { formatDateTime } from "@/lib/inventory";
 
+type View = "zero" | "found" | "all";
+
+const URGENCY: Record<SearchTerm["demandUrgency"], { label: string; badge: string }> = {
+  HIGH: { label: "High demand", badge: "border-rose-200 bg-rose-50 text-rose-700" },
+  MEDIUM: { label: "Medium", badge: "border-amber-200 bg-amber-50 text-amber-800" },
+  LOW: { label: "Low", badge: "border-slate-200 bg-slate-50 text-slate-600" },
+};
+
+/** What customers searched for in the app, from the search logs. Zero-result terms are products to source. */
 export default function SearchAnalyticsPage() {
-  const zeroResultList = mockSearchIntelligence.filter((s) => s.isZeroResult);
-  const popularList = mockSearchIntelligence.filter((s) => !s.isZeroResult);
-  const pager = usePagination(zeroResultList, { itemLabel: "searches" });
+  const { can } = useAppStore();
+  const canAddProduct = can("catalog", "create");
+  const canExport = can("analytics", "export");
+  const [range, setRange] = useReportRange("30d");
+  const [view, setView] = useState<View>("zero");
+  const [search, setSearch] = useState("");
+  const q = useDebounced(search.trim());
+
+  const table = useServerTable({ key: "searches", dir: "desc" }, { resetKey: [q, view, range.from, range.to], itemLabel: "search terms" });
+  const filters = {
+    from: range.from,
+    to: range.to,
+    q: q || undefined,
+    zero: view === "zero" ? ("true" as const) : view === "found" ? ("false" as const) : undefined,
+  };
+  const listQ = useSearchTermsQuery({ ...filters, ...table.args });
+  const [fetchAll] = analyticsApi.endpoints.searchTerms.useLazyQuery();
+  const csv = useCsvExport();
+  const meta = listQ.data?.meta;
+
+  const totalSearches = Number(meta?.totalSearches ?? 0);
+  const zeroSearches = Number(meta?.zeroSearches ?? 0);
+
+  const columns: Column<SearchTerm>[] = [
+    { key: "query", label: "What they searched", value: (r) => r.query, render: (r) => <span className="font-medium">{r.query}</span> },
+    { key: "searches", label: "Times searched", align: "right", value: (r) => r.searchCount, render: (r) => num(r.searchCount) },
+    {
+      key: "results",
+      label: "Products found",
+      align: "right",
+      value: (r) => r.avgResults,
+      render: (r) => (r.isZeroResult ? <span className="font-semibold text-rose-700">None</span> : num(r.avgResults)),
+    },
+    {
+      key: "category",
+      label: "Likely category",
+      value: (r) => r.categorySuggestion ?? "",
+      render: (r) => r.categorySuggestion ?? "—",
+      sortable: false,
+      hideOnMobile: true,
+    },
+    {
+      key: "urgency",
+      label: "Demand",
+      value: (r) => URGENCY[r.demandUrgency]?.label ?? r.demandUrgency,
+      render: (r) => <Badge className={URGENCY[r.demandUrgency]?.badge ?? URGENCY.LOW.badge}>{URGENCY[r.demandUrgency]?.label ?? r.demandUrgency}</Badge>,
+      sortable: false,
+      hideOnMobile: true,
+    },
+    {
+      key: "lastSearched",
+      label: "Last searched",
+      align: "right",
+      value: (r) => r.lastSearchedAt ?? "",
+      render: (r) => (r.lastSearchedAt ? formatDateTime(r.lastSearchedAt) : "—"),
+      hideOnMobile: true,
+    },
+    ...(canAddProduct && view !== "found"
+      ? ([
+          {
+            key: "action",
+            label: "",
+            align: "right",
+            sortable: false,
+            value: () => "",
+            render: (r) =>
+              r.isZeroResult ? (
+                <Link href="/catalog/new" className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-700 hover:underline">
+                  <PackagePlus className="size-3.5" aria-hidden />
+                  Add product
+                </Link>
+              ) : null,
+          },
+        ] as Column<SearchTerm>[])
+      : []),
+  ];
+
+  const exportAll = () =>
+    csv.run(
+      `searches_${view}_${fileStamp(range)}`,
+      columns.filter((c) => c.key !== "action"),
+      async () => (await fetchAll({ ...filters, sort: table.sort.key, order: table.sort.dir }).unwrap()).items
+    );
 
   return (
     <div className="space-y-6">
-      {/* Header */}
-      <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
-        <div>
-          <h1 className="text-xl font-bold tracking-tight text-slate-900 sm:text-2xl">
-            Customer Search Analytics & Procurement BI
-          </h1>
-          <p className="text-xs text-slate-500">
-            Real-time market demand tracking and missing inventory gap analysis (SRS §11 & §41)
-          </p>
-        </div>
+      <PageHeader
+        title="Search analytics"
+        description="What customers searched for in the app. Searches that found nothing show products you could start selling."
+        breadcrumb={
+          <Link href="/analytics" className="inline-flex items-center gap-1 hover:text-brand-primary">
+            <ArrowLeft className="size-3.5" aria-hidden />
+            Analytics
+          </Link>
+        }
+        actions={<DateRangePicker value={range} onChange={setRange} />}
+      />
 
-        <button
-          onClick={() => alert("Exported Zero-Result Procurement Intelligence Report as CSV")}
-          className="flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-bold text-slate-700 shadow-sm hover:bg-slate-50"
-        >
-          <Download className="h-3.5 w-3.5 text-slate-500" />
-          <span>Export Procurement Report (CSV)</span>
-        </button>
-      </div>
+      <MiniStatGrid>
+        {listQ.isLoading && !meta ? (
+          <>
+            <KpiSkeleton />
+            <KpiSkeleton />
+            <KpiSkeleton />
+            <KpiSkeleton />
+          </>
+        ) : (
+          <>
+            <KpiCard label="Total searches" icon={Search} value={num(totalSearches)} hint={rangeLabel(range)} />
+            <KpiCard label="Found nothing" icon={SearchX} value={num(zeroSearches)} hint={totalSearches ? `${pct((zeroSearches / totalSearches) * 100, 0)} of searches` : "No searches yet"} />
+            <KpiCard label="Different terms" icon={Tags} value={num(Number(meta?.terms ?? 0))} />
+            <KpiCard label="Terms with no product" icon={PackagePlus} value={num(Number(meta?.zeroTerms ?? 0))} hint="Products to consider adding" />
+          </>
+        )}
+      </MiniStatGrid>
 
-      {/* Strategic Notice */}
-      <div className="rounded-xl border border-indigo-200 bg-indigo-50/70 p-4">
-        <div className="flex items-start gap-3">
-          <div className="rounded-lg bg-indigo-100 p-2 text-indigo-700">
-            <Sparkles className="h-5 w-5" />
-          </div>
-          <div>
-            <h3 className="text-xs font-bold text-indigo-900">
-              Procurement Decision Engine
-            </h3>
-            <p className="text-[11px] text-indigo-700 mt-0.5">
-              Zero-result searches reveal exact medicines and diagnostic kits that visiting pharmacies searched for on the app but could not purchase because they are not yet in the catalog.
-            </p>
-          </div>
+      <ChartCard
+        title={view === "zero" ? "Searches that found nothing" : view === "found" ? "Searches that found products" : "All searches"}
+        description={rangeLabel(range)}
+        actions={<SearchInput value={search} onChange={setSearch} placeholder="Search a term" className="w-full sm:w-64" />}
+      >
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <FilterPills<View>
+            label="Show"
+            value={view}
+            onChange={setView}
+            options={[
+              { id: "zero", label: "Found nothing" },
+              { id: "found", label: "Found products" },
+              { id: "all", label: "All" },
+            ]}
+          />
+          {canAddProduct && view !== "found" && (
+            <Link href="/catalog/new" className={btn.secondary}>
+              <PackagePlus className="size-4" aria-hidden />
+              Add product
+            </Link>
+          )}
         </div>
-      </div>
-
-      {/* Zero Result Searches (Top Priority for Purchasing) */}
-      <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-        <div className="flex items-center justify-between pb-4 border-b border-slate-100">
-          <div>
-            <h2 className="text-sm font-bold text-slate-900">
-              Unmet Market Demand: Zero-Result Searches
-            </h2>
-            <p className="text-xs text-slate-500">
-              High-intent queries with 0 catalog matches
-            </p>
-          </div>
-          <span className="rounded bg-rose-100 px-2 py-0.5 text-xs font-bold text-rose-800">
-            {zeroResultList.length} Unstocked Medicine Demands
-          </span>
-        </div>
-
-        <div className="mt-4 divide-y divide-slate-100">
-          <table className="w-full text-left text-xs">
-            <thead>
-              <tr className="text-slate-400 font-semibold uppercase">
-                <th className="pb-3">Customer Search Query</th>
-                <th className="pb-3">Search Frequency</th>
-                <th className="pb-3">Suggested Category</th>
-                <th className="pb-3">Procurement Urgency</th>
-                <th className="pb-3 text-right">Action</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-50">
-              {pager.items.map((item, idx) => (
-                <tr key={idx} className="hover:bg-slate-50/60 transition">
-                  <td className="py-3 font-bold text-slate-900">{item.query}</td>
-                  <td className="py-3 font-mono font-bold text-slate-700">
-                    {item.searchCount} searches
-                  </td>
-                  <td className="py-3 text-slate-600">{item.categorySuggestion}</td>
-                  <td className="py-3">
-                    <span
-                      className={`inline-block rounded px-2 py-0.5 text-[10px] font-bold ${
-                        item.demandUrgency === "HIGH"
-                          ? "bg-rose-100 text-rose-800"
-                          : "bg-amber-100 text-amber-800"
-                      }`}
-                    >
-                      {item.demandUrgency} PRIORITY
-                    </span>
-                  </td>
-                  <td className="py-3 text-right">
-                    <button
-                      onClick={() =>
-                        alert(`Opening Product Creation pre-filled with "${item.query}"`)
-                      }
-                      className="rounded bg-emerald-50 border border-emerald-200 px-2.5 py-1 text-xs font-bold text-emerald-700 hover:bg-emerald-100"
-                    >
-                      Add to Catalog
-                    </button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          <Pagination {...pager.props} className="px-0 sm:px-0" />
-        </div>
-      </div>
+        <DataTable
+          caption="Customer search terms"
+          columns={columns}
+          rows={listQ.data?.items ?? []}
+          rowKey={(r) => r.query}
+          exportName={`searches_${view}_${fileStamp(range)}`}
+          canExport={canExport}
+          emptyText={q ? `No term matches "${q}"` : view === "zero" ? "Every search found a product in this period." : "No searches in this period."}
+          server={table.mode(meta?.total, listQ.isFetching, { onExport: exportAll, exporting: csv.exporting })}
+        />
+        {listQ.error && <p className="mt-3 text-sm text-rose-700">{apiErrorMessage(listQ.error, "Could not load searches.")}</p>}
+      </ChartCard>
     </div>
   );
 }
-

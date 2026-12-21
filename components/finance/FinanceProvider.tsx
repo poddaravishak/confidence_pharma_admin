@@ -215,14 +215,14 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
   const [addVouchersMut] = useAddExpenseVouchersMutation();
   const [removeVoucherMut] = useRemoveExpenseVoucherMutation();
 
-  const [storedStaff, setStoredStaff] = useState<Staff[]>(SEED_STAFF);
-  const [payItems, setPayItems] = useState<PayItem[]>(SEED_ITEMS);
+  const [storedStaff, setStoredStaff] = useState<Staff[]>([]);
+  const [payItems, setPayItems] = useState<PayItem[]>([]);
   const [payments, setPayments] = useState<SalaryPayment[]>([]);
-  const [expenses, setExpenses] = useState<Expense[]>(SEED_EXPENSES);
+  const [expenses, setExpenses] = useState<Expense[]>([]);
   const by = currentUser?.name ?? "Staff";
 
   useEffect(() => {
-    if (!empQuery.data?.items?.length) return;
+    if (!empQuery.data?.items) return;
     setStoredStaff(
       empQuery.data.items.map((e) => ({
         id: e.id,
@@ -239,7 +239,7 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
   }, [empQuery.data]);
 
   useEffect(() => {
-    if (!payItemsQuery.data?.length) return;
+    if (!payItemsQuery.data) return;
     setPayItems(
       payItemsQuery.data.map((i) => ({
         id: i.id,
@@ -253,7 +253,7 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
   }, [payItemsQuery.data]);
 
   useEffect(() => {
-    if (!payrollQuery.data?.items?.length) return;
+    if (!payrollQuery.data?.items) return;
     setPayments(
       payrollQuery.data.items.map((p) => ({
         id: p.id,
@@ -268,7 +268,7 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
   }, [payrollQuery.data]);
 
   useEffect(() => {
-    if (!expensesQuery.data?.items?.length) return;
+    if (!expensesQuery.data?.items) return;
     setExpenses(
       expensesQuery.data.items.map((e) => ({
         id: e.id,

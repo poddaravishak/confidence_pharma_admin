@@ -3,13 +3,16 @@
 import React, { Suspense, useMemo, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { AlertTriangle, Banknote, CheckCircle2, Info, Phone, Smartphone, Truck, Undo2, Users } from "lucide-react";
+import { AlertTriangle, Banknote, CheckCircle2, Info, Pencil, Phone, Plus, Smartphone, Trash2, Truck, Undo2, Users } from "lucide-react";
 import { DeliveryPersonnel } from "@/lib/types";
 import { cn, formatCurrency } from "@/lib/utils";
 import { formatDateTime } from "@/lib/inventory";
 import { RETURN_REASON_META, RETURN_SOURCE_META } from "@/lib/orders";
 import { useAppStore } from "@/lib/store/AppStore";
-import { Badge, btn, Card, CardHeader, EmptyState, PageHeader, StatCard, Tabs } from "@/components/ui";
+import { useCreateRiderMutation, useDeleteRiderMutation, useUpdateRiderMutation } from "@/lib/api/ordersApi";
+import { apiErrorMessage } from "@/lib/api/types";
+import { Badge, btn, Card, CardHeader, EmptyState, Field, inputClass, Modal, PageHeader, StatCard, Tabs } from "@/components/ui";
+import { FormSelect } from "@/components/ui/select";
 import { RIDER_STATUS, RiderAvatar, RUN_STATUS_META, VEHICLE_LABEL } from "@/components/delivery/shared";
 import { SettlementModal } from "@/components/delivery/SettlementModal";
 import { Pagination, usePagination } from "@/components/ui/pagination";
@@ -39,14 +42,16 @@ function RidersFromUrl() {
 }
 
 function RiderManagement({ initialTab }: { initialTab: Tab }) {
-  const { riders, returns, settlements } = useAppStore();
+  const { riders, returns, settlements, can } = useAppStore();
   const [tab, setTab] = useState<Tab>(initialTab);
+  const [showAdd, setShowAdd] = useState(false);
 
   const custody = returns.filter((r) => r.status === "IN_TRANSIT");
   const custodyPacks = custody.reduce((s, r) => s + r.lines.reduce((n, l) => n + l.quantity, 0), 0);
   const cashWithRiders = riders.reduce((s, r) => s + r.cashInHand, 0);
   const toSettle = riders.filter((r) => r.cashInHand > 0 || custody.some((c) => c.riderId === r.id));
   const shortages = settlements.filter((s) => s.status === "SHORTAGE").length;
+  const canCreate = can("delivery", "create");
 
   return (
     <div className="space-y-5">
@@ -54,9 +59,16 @@ function RiderManagement({ initialTab }: { initialTab: Tab }) {
         title="Rider management"
         description="Your riders, the cash and returned goods they are carrying, and end-of-day settlement."
         actions={
-          <Link href="/rider" className={btn.secondary}>
-            <Smartphone className="size-4" aria-hidden /> Open rider app
-          </Link>
+          <>
+            {canCreate && (
+              <button onClick={() => setShowAdd(true)} className={btn.primary}>
+                <Plus className="size-4" aria-hidden /> Add rider
+              </button>
+            )}
+            <Link href="/rider" className={btn.secondary}>
+              <Smartphone className="size-4" aria-hidden /> Open rider app
+            </Link>
+          </>
         }
       />
 
@@ -78,9 +90,10 @@ function RiderManagement({ initialTab }: { initialTab: Tab }) {
         ]}
       />
 
-      {tab === "riders" && <RidersTab />}
+      {tab === "riders" && <RidersTab onAdd={() => setShowAdd(true)} />}
       {tab === "settlement" && <SettlementTab toSettle={toSettle} />}
       {tab === "custody" && <CustodyTab />}
+      {showAdd && <RiderFormModal onClose={() => setShowAdd(false)} />}
     </div>
   );
 }
@@ -261,8 +274,16 @@ function SettlementTab({ toSettle }: { toSettle: DeliveryPersonnel[] }) {
 /* Riders                                                              */
 /* ------------------------------------------------------------------ */
 
-function RidersTab() {
-  const { riders, orders, returns, settlements } = useAppStore();
+function RidersTab({ onAdd }: { onAdd: () => void }) {
+  const { riders, orders, returns, settlements, can, notify } = useAppStore();
+  const [editing, setEditing] = useState<DeliveryPersonnel | null>(null);
+  const [deleting, setDeleting] = useState<DeliveryPersonnel | null>(null);
+  const [deleteRiderMut, { isLoading: deletingBusy }] = useDeleteRiderMutation();
+
+  const canCreate = can("delivery", "create");
+  const canEdit = can("delivery", "edit");
+  const canDelete = can("delivery", "delete");
+
   const stats = useMemo(
     () =>
       Object.fromEntries(
@@ -279,62 +300,242 @@ function RidersTab() {
     [riders, orders, returns, settlements]
   );
 
+  const confirmDelete = async () => {
+    if (!deleting) return;
+    try {
+      await deleteRiderMut(deleting.id).unwrap();
+      notify(`${deleting.name} removed.`);
+      setDeleting(null);
+    } catch (err) {
+      notify(apiErrorMessage(err, "Could not remove rider."), "warning");
+    }
+  };
+
+  if (riders.length === 0) {
+    return (
+      <Card>
+        <EmptyState
+          icon={Users}
+          title="No riders yet"
+          description="Add your delivery riders to assign runs, track cash in hand, and run end-of-day settlements."
+          action={
+            canCreate && (
+              <button onClick={onAdd} className={btn.primary}>
+                <Plus className="size-4" aria-hidden /> Add first rider
+              </button>
+            )
+          }
+        />
+      </Card>
+    );
+  }
+
   return (
-    <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4">
-      {riders.map((r) => {
-        const st = RIDER_STATUS[r.status];
-        const s = stats[r.id];
-        return (
-          <Card key={r.id} className="flex flex-col">
-            <div className="flex items-start justify-between gap-3 p-4">
-              <div className="flex items-center gap-3">
-                <RiderAvatar name={r.name} />
-                <div>
-                  <p className="font-semibold text-apptext-primary">{r.name}</p>
-                  <p className="font-mono text-xs text-slate-400">{r.employeeCode}</p>
+    <>
+      <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4">
+        {riders.map((r) => {
+          const st = RIDER_STATUS[r.status] ?? RIDER_STATUS.AVAILABLE;
+          const s = stats[r.id];
+          return (
+            <Card key={r.id} className="flex flex-col">
+              <div className="flex items-start justify-between gap-2 p-4 pb-2">
+                <div className="flex min-w-0 items-center gap-3">
+                  <RiderAvatar name={r.name} />
+                  <div className="min-w-0">
+                    <p className="truncate font-semibold text-apptext-primary">{r.name}</p>
+                    <p className="truncate font-mono text-xs text-slate-400">{r.employeeCode}</p>
+                  </div>
                 </div>
+                <span className={cn("inline-flex shrink-0 items-center gap-1.5 text-xs font-medium", st.text)}>
+                  <span className={cn("size-2 rounded-full", st.dot)} /> {st.label}
+                </span>
               </div>
-              <span className={cn("inline-flex items-center gap-1.5 text-xs font-medium", st.text)}>
-                <span className={cn("size-2 rounded-full", st.dot)} /> {st.label}
-              </span>
-            </div>
-            <p className="px-4 text-xs text-apptext-secondary">
-              {VEHICLE_LABEL[r.vehicleType]} · <span className="font-mono">{r.vehiclePlateNo}</span>
-            </p>
-            <dl className="mt-3 grid grid-cols-3 gap-px border-y border-slate-100 bg-slate-100 text-center">
-              {[
-                ["Delivered", s.delivered, "text-emerald-700"],
-                ["Partial", s.partial, "text-teal-700"],
-                ["Failed", s.failed, "text-rose-600"],
-              ].map(([l, v, c]) => (
-                <div key={l as string} className="bg-white py-2.5">
-                  <dt className="text-[11px] text-apptext-secondary">{l}</dt>
-                  <dd className={cn("text-lg font-bold tabular-nums", c as string)}>{v}</dd>
-                </div>
-              ))}
-            </dl>
-            <div className="flex-1 space-y-1 p-4 text-sm">
-              <p className="flex justify-between">
-                <span className="text-apptext-secondary">Success rate</span>
-                <span className="font-semibold tabular-nums">{s.success}%</span>
+              <p className="truncate px-4 pb-1 text-xs text-apptext-secondary">
+                {VEHICLE_LABEL[r.vehicleType]} · <span className="font-mono">{r.vehiclePlateNo}</span>
               </p>
-              <p className="flex justify-between">
-                <span className="text-apptext-secondary">Cash in hand</span>
-                <span className={cn("font-semibold tabular-nums", r.cashInHand > 0 && "text-amber-700")}>{formatCurrency(r.cashInHand)}</span>
-              </p>
-              <p className="flex justify-between">
-                <span className="text-apptext-secondary">Settlement shortages</span>
-                <span className={cn("font-semibold tabular-nums", s.shortages > 0 && "text-rose-600")}>{s.shortages}</span>
-              </p>
-            </div>
-            <div className="border-t border-slate-100 p-3">
-              <a href={`tel:${r.phone}`} className={cn(btn.secondary, "w-full")}>
-                <Phone className="size-4 text-brand-blue" aria-hidden /> {r.phone}
-              </a>
-            </div>
-          </Card>
-        );
-      })}
-    </div>
+              <dl className="mt-2 grid grid-cols-3 gap-px border-y border-slate-100 bg-slate-100 text-center">
+                {[
+                  ["Delivered", s.delivered, "text-emerald-700"],
+                  ["Partial", s.partial, "text-teal-700"],
+                  ["Failed", s.failed, "text-rose-600"],
+                ].map(([l, v, c]) => (
+                  <div key={l as string} className="bg-white py-2.5">
+                    <dt className="text-[11px] text-apptext-secondary">{l}</dt>
+                    <dd className={cn("text-lg font-bold tabular-nums", c as string)}>{v}</dd>
+                  </div>
+                ))}
+              </dl>
+              <div className="flex-1 space-y-1 p-4 text-sm">
+                <p className="flex justify-between">
+                  <span className="text-apptext-secondary">Success rate</span>
+                  <span className="font-semibold tabular-nums">{s.success}%</span>
+                </p>
+                <p className="flex justify-between">
+                  <span className="text-apptext-secondary">Cash in hand</span>
+                  <span className={cn("font-semibold tabular-nums", r.cashInHand > 0 && "text-amber-700")}>{formatCurrency(r.cashInHand)}</span>
+                </p>
+                <p className="flex justify-between">
+                  <span className="text-apptext-secondary">Settlement shortages</span>
+                  <span className={cn("font-semibold tabular-nums", s.shortages > 0 && "text-rose-600")}>{s.shortages}</span>
+                </p>
+              </div>
+              <div className="flex items-center gap-2 border-t border-slate-100 p-3">
+                <a href={`tel:${r.phone}`} className={cn(btn.secondary, "flex-1 truncate")}>
+                  <Phone className="size-4 shrink-0 text-brand-blue" aria-hidden /> <span className="truncate">{r.phone}</span>
+                </a>
+                {canEdit && (
+                  <button
+                    type="button"
+                    onClick={() => setEditing(r)}
+                    className={cn(btn.secondary, "px-2.5")}
+                    aria-label={`Edit ${r.name}`}
+                    title="Edit rider"
+                  >
+                    <Pencil className="size-4" aria-hidden />
+                  </button>
+                )}
+                {canDelete && (
+                  <button
+                    type="button"
+                    onClick={() => setDeleting(r)}
+                    className={cn(btn.secondary, "px-2.5 text-rose-600 hover:bg-rose-50 hover:border-rose-200")}
+                    aria-label={`Delete ${r.name}`}
+                    title="Delete rider"
+                  >
+                    <Trash2 className="size-4" aria-hidden />
+                  </button>
+                )}
+              </div>
+            </Card>
+          );
+        })}
+      </div>
+
+      {editing && <RiderFormModal rider={editing} onClose={() => setEditing(null)} />}
+      {deleting && (
+        <Modal
+          size="md"
+          title="Remove rider?"
+          subtitle={`${deleting.name} (${deleting.employeeCode})`}
+          onClose={() => setDeleting(null)}
+          footer={
+            <>
+              <button onClick={() => setDeleting(null)} className={btn.secondary}>Cancel</button>
+              <button onClick={() => void confirmDelete()} disabled={deletingBusy} className={btn.danger}>
+                {deletingBusy ? "Removing…" : "Remove rider"}
+              </button>
+            </>
+          }
+        >
+          <p className="text-sm text-apptext-secondary">
+            If this rider has no delivery history, they will be permanently deleted. Otherwise their status will be set to <strong>Off duty</strong>.
+          </p>
+        </Modal>
+      )}
+    </>
+  );
+}
+
+function RiderFormModal({ rider, onClose }: { rider?: DeliveryPersonnel; onClose: () => void }) {
+  const { notify } = useAppStore();
+  const [createRider, { isLoading: creating }] = useCreateRiderMutation();
+  const [updateRider, { isLoading: updating }] = useUpdateRiderMutation();
+
+  const [name, setName] = useState(rider?.name ?? "");
+  const [employeeCode, setEmployeeCode] = useState(rider?.employeeCode ?? "");
+  const [phone, setPhone] = useState(rider?.phone ?? "");
+  const [vehicleType, setVehicleType] = useState<DeliveryPersonnel["vehicleType"]>(rider?.vehicleType ?? "MOTORBIKE");
+  const [vehiclePlateNo, setVehiclePlateNo] = useState(rider?.vehiclePlateNo ?? "");
+  const [status, setStatus] = useState<DeliveryPersonnel["status"]>(rider?.status ?? "AVAILABLE");
+  const [error, setError] = useState<string | null>(null);
+
+  const busy = creating || updating;
+
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    if (!name.trim()) return setError("Rider name is required.");
+    if (!phone.trim() || phone.trim().length < 6) return setError("Enter a valid phone number.");
+    if (!vehiclePlateNo.trim()) return setError("Vehicle plate number is required.");
+
+    const body = {
+      name: name.trim(),
+      employeeCode: employeeCode.trim() || undefined,
+      phone: phone.trim(),
+      vehicleType,
+      vehiclePlateNo: vehiclePlateNo.trim(),
+      status,
+    };
+
+    try {
+      if (rider) {
+        await updateRider({ id: rider.id, body }).unwrap();
+        notify(`${name.trim()} updated.`);
+      } else {
+        await createRider(body).unwrap();
+        notify(`${name.trim()} added.`);
+      }
+      onClose();
+    } catch (err) {
+      setError(apiErrorMessage(err, "Could not save rider."));
+    }
+  };
+
+  return (
+    <Modal
+      size="md"
+      title={rider ? "Edit rider" : "Add rider"}
+      subtitle={rider ? `Updating ${rider.name}` : "Create a new delivery rider profile."}
+      onClose={onClose}
+      footer={
+        <>
+          <button type="button" onClick={onClose} className={btn.secondary}>Cancel</button>
+          <button type="submit" form="rider-form" disabled={busy} className={btn.primary}>
+            {busy ? "Saving…" : rider ? "Save changes" : "Add rider"}
+          </button>
+        </>
+      }
+    >
+      <form id="rider-form" onSubmit={(e) => void submit(e)} className="space-y-4">
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <Field label="Full name">
+            {(id) => <input id={id} required className={inputClass} value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Shakil Ahmed" />}
+          </Field>
+          <Field label="Employee code" hint="Optional — auto-generated if empty">
+            {(id) => <input id={id} className={inputClass} value={employeeCode} onChange={(e) => setEmployeeCode(e.target.value)} placeholder="EMP-RIDER-101" />}
+          </Field>
+        </div>
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <Field label="Phone">
+            {(id) => <input id={id} required className={inputClass} value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="+8801712345678" />}
+          </Field>
+          <Field label="Status">
+            {(id) => (
+              <FormSelect id={id} value={status} onChange={(e) => setStatus(e.target.value as DeliveryPersonnel["status"])} className={inputClass}>
+                <option value="AVAILABLE">Available</option>
+                <option value="ON_DUTY">On duty</option>
+                <option value="ON_DELIVERY">On delivery</option>
+                <option value="OFF_DUTY">Off duty</option>
+              </FormSelect>
+            )}
+          </Field>
+        </div>
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <Field label="Vehicle type">
+            {(id) => (
+              <FormSelect id={id} value={vehicleType} onChange={(e) => setVehicleType(e.target.value as DeliveryPersonnel["vehicleType"])} className={inputClass}>
+                <option value="MOTORBIKE">Motorbike</option>
+                <option value="VAN">Delivery van</option>
+                <option value="BICYCLE">Bicycle</option>
+              </FormSelect>
+            )}
+          </Field>
+          <Field label="Vehicle plate no.">
+            {(id) => <input id={id} required className={inputClass} value={vehiclePlateNo} onChange={(e) => setVehiclePlateNo(e.target.value)} placeholder="Dhaka Metro-Ha 45-8891" />}
+          </Field>
+        </div>
+        {error && <p className="rounded-lg bg-rose-50 px-3 py-2 text-sm text-rose-700">{error}</p>}
+      </form>
+    </Modal>
   );
 }

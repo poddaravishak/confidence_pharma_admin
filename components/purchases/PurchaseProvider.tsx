@@ -141,14 +141,14 @@ export function PurchaseProvider({ children }: { children: React.ReactNode }) {
   const [fromReorderMut] = useCreateDraftsFromReorderMutation();
   const [recordPayMut] = useRecordSupplierPaymentMutation();
 
-  const [purchaseOrders, setPurchaseOrders] = useState<PurchaseOrder[]>(seedPurchaseOrders);
-  const [payments, setPayments] = useState<SupplierPayment[]>(seedSupplierPayments);
+  const [purchaseOrders, setPurchaseOrders] = useState<PurchaseOrder[]>([]);
+  const [payments, setPayments] = useState<SupplierPayment[]>([]);
 
   useEffect(() => {
-    if (poQuery.data?.items?.length) setPurchaseOrders(poQuery.data.items);
+    if (poQuery.data?.items) setPurchaseOrders(poQuery.data.items);
   }, [poQuery.data]);
   useEffect(() => {
-    if (payQuery.data?.items?.length) setPayments(payQuery.data.items);
+    if (payQuery.data?.items) setPayments(payQuery.data.items);
   }, [payQuery.data]);
 
   const seq = useRef(100);
@@ -497,7 +497,7 @@ export function PurchaseProvider({ children }: { children: React.ReactNode }) {
         rate: unit.cost,
       });
     }
-    const primary = (warehouses.find((w) => w.isPrimary) ?? warehouses[0]).id;
+    const primary = (warehouses.find((w) => w.isPrimary) ?? warehouses[0])?.id ?? "";
     const ids = Object.entries(bySupplier).map(([supplierId, poLines]) => {
       const lead = Math.max(...poLines.map((pl) => itemById[pl.itemId].leadTimeDays));
       return createPurchaseOrder(

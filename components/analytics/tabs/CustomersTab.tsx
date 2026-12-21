@@ -1,22 +1,30 @@
 "use client";
 
 import React, { useMemo, useState } from "react";
-import { HandCoins, Store, UserPlus, Users } from "lucide-react";
-import { Customer } from "@/lib/types";
-import { useAppStore } from "@/lib/store/AppStore";
-import { OTHER_CUSTOMER_ID, bucketize, customerTotals, duesAging, getSeries } from "@/lib/db/analytics-data";
+import { HandCoins, ReceiptText, Store, UserPlus } from "lucide-react";
+import { bucketize, getSeries } from "@/lib/analytics/core";
+import {
+  analyticsApi,
+  useAnalyticsCustomersQuery,
+  useDuesAgingQuery,
+  type CustomerPerformance,
+} from "@/lib/api/analyticsApi";
+import { apiErrorMessage } from "@/lib/api/types";
+import { useDebounced } from "@/lib/hooks/useDebounced";
 import { trendWindow } from "@/components/dashboard/SalesTrend";
-import { DuesAging } from "@/components/dashboard/CustomerInsights";
-import { Badge, Switch } from "@/components/ui";
-import { ChartCard, HBarList, KpiCard } from "../primitives";
+import {
+  DuesAging,
+  TopCustomers,
+} from "@/components/dashboard/CustomerInsights";
+import { Badge, SearchInput, Switch } from "@/components/ui";
+import { CardState, ChartCard, KpiCard, KpiSkeleton } from "../primitives";
 import { TimeSeriesChart, labelRows } from "../charts";
-import { DataTable, Column } from "../DataTable";
+import { DataTable, Column, useCsvExport, useServerTable } from "../DataTable";
 import { SERIES } from "../theme";
 import { num, pct, rangeLabel, taka, takaCompact } from "../format";
-import { useNameLookup } from "../useAnalytics";
-import { MiniStatGrid, TabProps, fileStamp } from "./shared";
+import { MiniStatGrid, TabProps, fileStamp, reportState } from "./shared";
 
-const TYPE_LABEL: Record<Customer["customerType"], string> = {
+const TYPE_LABEL: Record<string, string> = {
   PHARMACY: "Pharmacy",
   CLINIC: "Clinic",
   DIAGNOSTIC_CENTER: "Diagnostic centre",
@@ -25,7 +33,16 @@ const TYPE_LABEL: Record<Customer["customerType"], string> = {
   SURGICAL_STORE: "Surgical store",
 };
 
-const STATUS_BADGE: Record<Customer["verificationStatus"], string> = {
+const typeLabel = (t: string | null) =>
+  t
+    ? (TYPE_LABEL[t] ??
+      t
+        .replace(/_/g, " ")
+        .toLowerCase()
+        .replace(/^\w/, (c) => c.toUpperCase()))
+    : "";
+
+const STATUS_BADGE: Record<string, string> = {
   APPROVED: "border-emerald-200 bg-emerald-50 text-emerald-700",
   PENDING: "border-amber-200 bg-amber-50 text-amber-800",
   UNDER_REVIEW: "border-sky-200 bg-sky-50 text-sky-700",
@@ -33,56 +50,47 @@ const STATUS_BADGE: Record<Customer["verificationStatus"], string> = {
   SUSPENDED: "border-rose-200 bg-rose-50 text-rose-700",
 };
 
-interface CustomerRow {
-  id: string;
-  name: string;
-  customer?: Customer;
-  orders: number;
-  revenue: number;
-  share: number;
-  due: number;
-  limit: number;
-  utilization: number;
-}
+export function CustomersTab({
+  history,
+  range,
+  cmp,
+  report,
+  canExport,
+  compareLabel,
+}: TabProps) {
+  const rangeArgs = { from: range.from, to: range.to };
+  const state = reportState(report);
+  const win = useMemo(() => trendWindow(range), [range]);
+  const weekly = useMemo(
+    () => labelRows(bucketize(getSeries(win, history), "week"), "week"),
+    [history, win],
+  );
 
-export function CustomersTab({ history, range, cmp, canExport, compareLabel }: TabProps) {
-  const { customers } = useAppStore();
-  const names = useNameLookup();
-  const [includeOther, setIncludeOther] = useState(false);
+  const agingQ = useDuesAgingQuery({ limit: 8 });
 
-  const totals = useMemo(() => customerTotals(cmp.currentPoints), [cmp.currentPoints]);
-  const win = trendWindow(range);
-  const weekly = useMemo(() => labelRows(bucketize(getSeries(trendWindow(range), history), "week"), "week"), [history, range]);
-  const aging = useMemo(() => duesAging(customers), [customers]);
+  /* ---- register (server paged) ---- */
+  const [search, setSearch] = useState("");
+  const [onlyActive, setOnlyActive] = useState(false);
+  const q = useDebounced(search.trim());
+  const table = useServerTable(
+    { key: "revenue", dir: "desc" },
+    { resetKey: [q, onlyActive, range.from, range.to], itemLabel: "customers" },
+  );
+  const filters = {
+    ...rangeArgs,
+    q: q || undefined,
+    active: onlyActive ? ("true" as const) : undefined,
+  };
+  const listQ = useAnalyticsCustomersQuery({ ...filters, ...table.args });
+  const [fetchAll] = analyticsApi.endpoints.analyticsCustomers.useLazyQuery();
+  const csv = useCsvExport();
+  const meta = listQ.data?.meta;
 
-  const rows: CustomerRow[] = useMemo(() => {
-    const byId = Object.fromEntries(totals.map((t) => [t.customerId, t]));
-    const list: CustomerRow[] = customers.map((c) => {
-      const t = byId[c.id];
-      return {
-        id: c.id,
-        name: c.businessName,
-        customer: c,
-        orders: t?.orders ?? 0,
-        revenue: t?.revenue ?? 0,
-        share: t?.share ?? 0,
-        due: c.currentDue,
-        limit: c.creditLimit,
-        utilization: c.creditLimit ? (c.currentDue / c.creditLimit) * 100 : 0,
-      };
-    });
-    const other = byId[OTHER_CUSTOMER_ID];
-    if (other && includeOther)
-      list.push({ id: OTHER_CUSTOMER_ID, name: names.customer(OTHER_CUSTOMER_ID), orders: other.orders, revenue: other.revenue, share: other.share, due: 0, limit: 0, utilization: 0 });
-    return list;
-  }, [customers, totals, includeOther, names]);
+  const activeAccounts = Number(meta?.activeAccounts ?? 0);
+  const registered = Number(meta?.registeredAccounts ?? 0);
+  const totalRevenue = Number(meta?.totalRevenue ?? 0);
 
-  const named = totals.filter((t) => t.customerId !== OTHER_CUSTOMER_ID);
-  const namedShare = named.reduce((n, t) => n + t.share, 0);
-  const active = named.filter((t) => t.revenue > 0).length;
-  const duesTotal = aging.reduce((n, r) => n + r.total, 0);
-
-  const columns: Column<CustomerRow>[] = [
+  const columns: Column<CustomerPerformance>[] = [
     {
       key: "name",
       label: "Customer",
@@ -90,82 +98,214 @@ export function CustomersTab({ history, range, cmp, canExport, compareLabel }: T
       render: (r) => (
         <span className="block min-w-0">
           <span className="block truncate font-medium">{r.name}</span>
-          {r.customer && <span className="block text-xs text-apptext-secondary">{TYPE_LABEL[r.customer.customerType]}</span>}
+          {r.type && (
+            <span className="block text-xs text-apptext-secondary">
+              {typeLabel(r.type)}
+            </span>
+          )}
         </span>
       ),
     },
     {
       key: "status",
       label: "KYC",
-      value: (r) => r.customer?.verificationStatus ?? "",
-      render: (r) =>
-        r.customer ? <Badge className={STATUS_BADGE[r.customer.verificationStatus]}>{r.customer.verificationStatus.replace("_", " ").toLowerCase()}</Badge> : "—",
+      value: (r) => r.verificationStatus,
+      render: (r) => (
+        <Badge
+          className={
+            STATUS_BADGE[r.verificationStatus] ?? STATUS_BADGE.REJECTED
+          }
+        >
+          {r.verificationStatus.replace("_", " ").toLowerCase()}
+        </Badge>
+      ),
       hideOnMobile: true,
     },
-    { key: "orders", label: "Orders", align: "right", value: (r) => r.orders, render: (r) => num(r.orders) },
-    { key: "revenue", label: "Net sales", align: "right", value: (r) => Math.round(r.revenue), render: (r) => taka(r.revenue) },
-    { key: "share", label: "Share", align: "right", value: (r) => Number(r.share.toFixed(1)), render: (r) => pct(r.share), hideOnMobile: true },
-    { key: "due", label: "Due now", align: "right", value: (r) => r.due, render: (r) => taka(r.due) },
+    {
+      key: "orders",
+      label: "Orders",
+      align: "right",
+      value: (r) => r.orders,
+      render: (r) => num(r.orders),
+    },
+    {
+      key: "revenue",
+      label: "Net sales",
+      align: "right",
+      value: (r) => Math.round(r.revenue),
+      render: (r) => taka(r.revenue),
+    },
+    {
+      key: "share",
+      label: "Share",
+      align: "right",
+      value: (r) => Number(r.share.toFixed(1)),
+      render: (r) => pct(r.share),
+      hideOnMobile: true,
+    },
+    {
+      key: "due",
+      label: "Due now",
+      align: "right",
+      value: (r) => r.due,
+      render: (r) => taka(r.due),
+    },
     {
       key: "utilization",
       label: "Credit used",
       align: "right",
       value: (r) => Number(r.utilization.toFixed(1)),
-      render: (r) => (r.limit ? <span className={r.utilization > 80 ? "font-semibold text-rose-700" : undefined}>{pct(r.utilization, 0)}</span> : "—"),
+      render: (r) =>
+        r.limit ? (
+          <span
+            className={
+              r.utilization > 80 ? "font-semibold text-rose-700" : undefined
+            }
+          >
+            {pct(r.utilization, 0)}
+          </span>
+        ) : (
+          "—"
+        ),
       hideOnMobile: true,
     },
   ];
 
+  const exportAll = () =>
+    csv.run(
+      `customers_${fileStamp(range)}`,
+      columns,
+      async () =>
+        (
+          await fetchAll({
+            ...filters,
+            sort: table.sort.key,
+            order: table.sort.dir,
+          }).unwrap()
+        ).items,
+    );
+
+  const kpisLoading = (listQ.isLoading && !meta) || report.isLoading;
+
   return (
     <div className="space-y-6">
       <MiniStatGrid>
-        <KpiCard label="Active named accounts" icon={Store} value={num(active)} hint={`of ${customers.length} registered`} />
-        <KpiCard label="Named-account share" icon={Users} value={pct(namedShare, 0)} hint="Rest is retail walk-in trade" />
-        <KpiCard label="New accounts" icon={UserPlus} value={num(cmp.period.newCustomers)} delta={cmp.change("newCustomers")} compareLabel={compareLabel} />
-        <KpiCard label="Customer dues" icon={HandCoins} value={takaCompact(duesTotal)} hint={`${aging.length} accounts owe`} />
+        {kpisLoading ? (
+          <>
+            <KpiSkeleton />
+            <KpiSkeleton />
+            <KpiSkeleton />
+            <KpiSkeleton />
+          </>
+        ) : (
+          <>
+            <KpiCard
+              label="Customers who bought"
+              icon={Store}
+              value={num(activeAccounts)}
+              hint={`of ${num(registered)} registered`}
+            />
+            <KpiCard
+              label="Sales per buying customer"
+              icon={ReceiptText}
+              value={takaCompact(
+                activeAccounts ? totalRevenue / activeAccounts : 0,
+              )}
+              hint="Net sales ÷ customers who bought"
+            />
+            <KpiCard
+              label="New accounts"
+              icon={UserPlus}
+              value={num(cmp.period.newCustomers)}
+              delta={cmp.change("newCustomers")}
+              compareLabel={compareLabel}
+            />
+            <KpiCard
+              label="Customer dues"
+              icon={HandCoins}
+              value={agingQ.data ? takaCompact(agingQ.data.total) : "—"}
+              hint={
+                agingQ.data
+                  ? `${num(agingQ.data.accounts)} accounts owe`
+                  : "Loading…"
+              }
+            />
+          </>
+        )}
       </MiniStatGrid>
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-        <ChartCard title="Top customers" description="Named accounts ranked by net sales">
-          <HBarList
-            items={named.slice(0, 8).map((c) => ({
-              id: c.customerId,
-              label: names.customer(c.customerId),
-              value: c.revenue,
-              display: takaCompact(c.revenue),
-              sub: `${num(c.orders)} orders`,
-            }))}
-            emptyText="No named-account sales in this period"
-          />
-        </ChartCard>
-        <DuesAging customers={customers} limit={8} />
+        <TopCustomers range={rangeArgs} n={8} />
+        <DuesAging limit={8} />
       </div>
 
-      <ChartCard title="New customer accounts" description={`Accounts registered per week · ${rangeLabel(win)}`}>
-        <TimeSeriesChart
-          data={weekly}
-          series={[{ key: "newCustomers", label: "New accounts", color: SERIES.revenue, kind: "bar" }]}
+      <ChartCard
+        title="New customer accounts"
+        description={`Accounts registered per week · ${rangeLabel(win)}`}
+      >
+        <CardState
+          {...state}
+          empty={!weekly.some((r) => r.newCustomers > 0)}
+          emptyText="No new accounts in this period"
           height={220}
-          label="New customer accounts per week"
-          yFormat={(v) => num(v)}
-          valueFormat={(v) => `${num(v)} accounts`}
-        />
+        >
+          <TimeSeriesChart
+            data={weekly}
+            series={[
+              {
+                key: "newCustomers",
+                label: "New accounts",
+                color: SERIES.revenue,
+                kind: "bar",
+              },
+            ]}
+            height={220}
+            label="New customer accounts per week"
+            yFormat={(v) => num(v)}
+            valueFormat={(v) => `${num(v)} accounts`}
+          />
+        </CardState>
       </ChartCard>
 
       <ChartCard
         title="Customer register"
         description={rangeLabel(range)}
-        actions={<div className="w-64"><Switch checked={includeOther} onChange={setIncludeOther} label="Include retail walk-in trade" /></div>}
+        actions={
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+            <SearchInput
+              value={search}
+              onChange={setSearch}
+              placeholder="Search name or phone"
+              className="w-full sm:w-56"
+            />
+            <div className="w-56">
+              <Switch
+                checked={onlyActive}
+                onChange={setOnlyActive}
+                label="Only customers who bought"
+              />
+            </div>
+          </div>
+        }
       >
         <DataTable
           caption="Customer sales and dues"
           columns={columns}
-          rows={rows}
+          rows={listQ.data?.items ?? []}
           rowKey={(r) => r.id}
-          initialSort={{ key: "revenue", dir: "desc" }}
           exportName={`customers_${fileStamp(range)}`}
           canExport={canExport}
+          emptyText={q ? `No customer matches "${q}"` : "No customers to show"}
+          server={table.mode(meta?.total, listQ.isFetching, {
+            onExport: exportAll,
+            exporting: csv.exporting,
+          })}
         />
+        {listQ.error && (
+          <p className="mt-3 text-sm text-rose-700">
+            {apiErrorMessage(listQ.error, "Could not load customers.")}
+          </p>
+        )}
       </ChartCard>
     </div>
   );

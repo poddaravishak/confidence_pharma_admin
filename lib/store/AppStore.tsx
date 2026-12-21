@@ -365,32 +365,32 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
   const [pickupRmaMut] = usePickupRmaMutation();
   const [updateCnStatusMut] = useUpdateCreditNoteStatusMutation();
 
-  const [users, setUsers] = useState<StaffUser[]>(demoUsers);
-  const [roles, setRoles] = useState<Role[]>(demoRoles);
+  const [users, setUsers] = useState<StaffUser[]>([]);
+  const [roles, setRoles] = useState<Role[]>([]);
   const [settings, setSettings] = useState<AppSettings>(defaultSettings);
-  const [notifications, setNotifications] = useState<AppNotification[]>(demoNotifications);
-  const [auditLogs, setAuditLogs] = useState<AuditLogItem[]>(demoAuditLogs);
-  const [customers, setCustomers] = useState<Customer[]>(mockCustomers);
-  const [customerPayments, setCustomerPayments] = useState<CustomerPayment[]>(seedCustomerPayments);
-  const [orders, setOrders] = useState<Order[]>(demoOrders);
-  const [riders, setRiders] = useState<DeliveryPersonnel[]>(demoRiders);
-  const [runs, setRuns] = useState<DeliveryRun[]>(demoRuns);
-  const [returns, setReturns] = useState<ReturnRecord[]>(demoReturns);
-  const [creditNotes, setCreditNotes] = useState<CreditNote[]>(demoCreditNotes);
-  const [settlements, setSettlements] = useState<RiderSettlement[]>(demoSettlements);
+  const [notifications, setNotifications] = useState<AppNotification[]>([]);
+  const [auditLogs, setAuditLogs] = useState<AuditLogItem[]>([]);
+  const [customers, setCustomers] = useState<Customer[]>([]);
+  const [customerPayments, setCustomerPayments] = useState<CustomerPayment[]>([]);
+  const [orders, setOrders] = useState<Order[]>([]);
+  const [riders, setRiders] = useState<DeliveryPersonnel[]>([]);
+  const [runs, setRuns] = useState<DeliveryRun[]>([]);
+  const [returns, setReturns] = useState<ReturnRecord[]>([]);
+  const [creditNotes, setCreditNotes] = useState<CreditNote[]>([]);
+  const [settlements, setSettlements] = useState<RiderSettlement[]>([]);
 
-  useEffect(() => { if (usersQ.data?.items?.length) setUsers(usersQ.data.items); }, [usersQ.data]);
-  useEffect(() => { if (rolesQ.data?.length) setRoles(rolesQ.data); }, [rolesQ.data]);
+  useEffect(() => { if (usersQ.data?.items) setUsers(usersQ.data.items); }, [usersQ.data]);
+  useEffect(() => { if (rolesQ.data) setRoles(rolesQ.data); }, [rolesQ.data]);
   useEffect(() => {
-    if (settingsQ.data && Object.keys(settingsQ.data).length) {
+    if (settingsQ.data) {
       setSettings((prev) => ({ ...prev, ...settingsQ.data } as AppSettings));
     }
   }, [settingsQ.data]);
-  useEffect(() => { if (notifQ.data?.items?.length) setNotifications(notifQ.data.items); }, [notifQ.data]);
-  useEffect(() => { if (auditQ.data?.items?.length) setAuditLogs(auditQ.data.items); }, [auditQ.data]);
-  useEffect(() => { if (custQ.data?.items?.length) setCustomers(custQ.data.items); }, [custQ.data]);
+  useEffect(() => { if (notifQ.data?.items) setNotifications(notifQ.data.items); }, [notifQ.data]);
+  useEffect(() => { if (auditQ.data?.items) setAuditLogs(auditQ.data.items); }, [auditQ.data]);
+  useEffect(() => { if (custQ.data?.items) setCustomers(custQ.data.items); }, [custQ.data]);
   useEffect(() => {
-    if (custPayQ.data?.items?.length) {
+    if (custPayQ.data?.items) {
       setCustomerPayments(
         custPayQ.data.items.map((p) => ({
           id: p.id,
@@ -407,12 +407,12 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
       );
     }
   }, [custPayQ.data]);
-  useEffect(() => { if (ordersQ.data?.items?.length) setOrders(ordersQ.data.items); }, [ordersQ.data]);
-  useEffect(() => { if (ridersQ.data?.items?.length) setRiders(ridersQ.data.items); }, [ridersQ.data]);
-  useEffect(() => { if (runsQ.data?.items?.length) setRuns(runsQ.data.items); }, [runsQ.data]);
-  useEffect(() => { if (returnsQ.data?.items?.length) setReturns(returnsQ.data.items); }, [returnsQ.data]);
-  useEffect(() => { if (cnQ.data?.items?.length) setCreditNotes(cnQ.data.items); }, [cnQ.data]);
-  useEffect(() => { if (setQ.data?.items?.length) setSettlements(setQ.data.items); }, [setQ.data]);
+  useEffect(() => { if (ordersQ.data?.items) setOrders(ordersQ.data.items); }, [ordersQ.data]);
+  useEffect(() => { if (ridersQ.data?.items) setRiders(ridersQ.data.items); }, [ridersQ.data]);
+  useEffect(() => { if (runsQ.data?.items) setRuns(runsQ.data.items); }, [runsQ.data]);
+  useEffect(() => { if (returnsQ.data?.items) setReturns(returnsQ.data.items); }, [returnsQ.data]);
+  useEffect(() => { if (cnQ.data?.items) setCreditNotes(cnQ.data.items); }, [cnQ.data]);
+  useEffect(() => { if (setQ.data?.items) setSettlements(setQ.data.items); }, [setQ.data]);
 
   const seq = useRef(200);
   const nextNo = () => String(++seq.current).padStart(3, "0");

@@ -5,7 +5,9 @@ import Link from "next/link";
 import { Printer, Scale, TrendingDown, TrendingUp, Wallet } from "lucide-react";
 import { useAppStore } from "@/lib/store/AppStore";
 import {
+  ANALYTICS_TODAY,
   DateRange,
+  HISTORY_START,
   OPEX_CATEGORIES,
   SeriesRow,
   Summary,
@@ -165,7 +167,7 @@ export default function ProfitLossPage() {
         description="Management P&L on a weighted-average cost basis. Expenses are accrued daily from the monthly budget."
         actions={
           <>
-            <DateRangePicker value={range} onChange={setRange} />
+            <DateRangePicker value={range} onChange={setRange} today={ANALYTICS_TODAY} minDate={HISTORY_START} />
             {canExport && <ExportButton onClick={exportStatement} label="Export statement" />}
             <button type="button" onClick={() => window.print()} className={btn.secondary}>
               <Printer className="size-4" aria-hidden />

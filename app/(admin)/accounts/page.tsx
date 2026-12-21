@@ -1,8 +1,10 @@
 "use client";
 
 import { FormSelect } from "@/components/ui/select";
-import React, { useState } from "react";
-import { mockFinancialAccounts, mockOrders } from "@/lib/db/mock-data";
+import React, { useEffect, useState } from "react";
+import { useAppSelector } from "@/lib/redux/hooks";
+import { useProfitLossQuery, useTransferFundsMutation, useWalletsQuery } from "@/lib/api/financeApi";
+import { apiErrorMessage } from "@/lib/api/types";
 import { FinancialAccount } from "@/lib/types";
 import { formatCurrency } from "@/lib/utils";
 import { 
@@ -18,64 +20,61 @@ import {
 } from "lucide-react";
 
 export default function AccountsPage() {
-  const [accounts, setAccounts] = useState<FinancialAccount[]>(mockFinancialAccounts);
+  const hasToken = useAppSelector((s) => Boolean(s.auth.accessToken));
+  const walletsQ = useWalletsQuery(undefined, { skip: !hasToken });
+  const pnlQ = useProfitLossQuery(undefined, { skip: !hasToken });
+  const [transferMut] = useTransferFundsMutation();
+
+  const accounts: FinancialAccount[] = walletsQ.data ?? [];
   const [showTransferModal, setShowTransferModal] = useState(false);
   const [successBanner, setSuccessBanner] = useState<string | null>(null);
 
-  // Transfer Form State
-  const [fromAccountId, setFromAccountId] = useState(accounts[2]?.id || accounts[0]?.id);
-  const [toAccountId, setToAccountId] = useState(accounts[1]?.id || accounts[0]?.id);
-  const [transferAmount, setTransferAmount] = useState<number>(50000);
-  const [transferNote, setTransferNote] = useState("Transfer from bKash merchant collection to DBBL Current A/C");
+  const [fromAccountId, setFromAccountId] = useState("");
+  const [toAccountId, setToAccountId] = useState("");
+  const [transferAmount, setTransferAmount] = useState<number>(0);
+  const [transferNote, setTransferNote] = useState("");
 
-  // Accounting figures
-  const totalSales = mockOrders
-    .filter((o) => o.orderStatus === "DELIVERED")
-    .reduce((sum, o) => sum + o.grandTotal, 0);
+  useEffect(() => {
+    if (accounts.length > 0 && !fromAccountId) setFromAccountId(accounts[0].id);
+    if (accounts.length > 1 && !toAccountId) setToAccountId(accounts[1].id);
+  }, [accounts, fromAccountId, toAccountId]);
 
-  const totalCogs = mockOrders
-    .filter((o) => o.orderStatus === "DELIVERED")
-    .reduce((sum, o) => sum + o.items.reduce((iSum, i) => iSum + i.cogsCost, 0), 0);
+  const pnl = pnlQ.data;
+  const totalSales = pnl?.grossSales ?? 0;
+  const totalCogs = pnl?.totalCogs ?? 0;
+  const grossProfit = pnl?.grossProfit ?? 0;
+  const grossMargin = pnl ? pnl.grossMarginPct.toFixed(1) : "0";
+  const operatingExpenses = pnl?.operatingExpenses ?? 0;
+  const salaryExpenses = pnl?.salaryExpenses ?? 0;
+  const damageLosses = pnl?.damageWriteOffs ?? 0;
+  const netProfit = pnl?.netProfit ?? 0;
 
-  const grossProfit = totalSales - totalCogs;
-  const grossMargin = totalSales > 0 ? ((grossProfit / totalSales) * 100).toFixed(1) : "0";
-
-  const operatingExpenses = 12500;
-  const salaryExpenses = 28000;
-  const damageLosses = 900;
-
-  const netProfit = grossProfit - operatingExpenses - salaryExpenses - damageLosses;
-
-  const handleExecuteTransfer = (e: React.FormEvent) => {
+  const handleExecuteTransfer = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (fromAccountId === toAccountId || transferAmount <= 0) {
+    if (!fromAccountId || !toAccountId || fromAccountId === toAccountId || transferAmount <= 0) {
       alert("Source and destination accounts must be different, and amount must be positive.");
       return;
     }
-
     const fromAcc = accounts.find((a) => a.id === fromAccountId);
     if (!fromAcc || fromAcc.currentBalance < transferAmount) {
       alert("Insufficient balance in source account!");
       return;
     }
-
-    setAccounts((prev) =>
-      prev.map((acc) => {
-        if (acc.id === fromAccountId) {
-          return { ...acc, currentBalance: acc.currentBalance - transferAmount };
-        }
-        if (acc.id === toAccountId) {
-          return { ...acc, currentBalance: acc.currentBalance + transferAmount };
-        }
-        return acc;
-      })
-    );
-
-    setShowTransferModal(false);
-    setSuccessBanner(
-      `Successfully transferred ${formatCurrency(transferAmount)} from ${fromAcc.accountName} to destination account.`
-    );
-    setTimeout(() => setSuccessBanner(null), 5000);
+    try {
+      await transferMut({
+        fromAccountId,
+        toAccountId,
+        amount: transferAmount,
+        description: transferNote || undefined,
+      }).unwrap();
+      setShowTransferModal(false);
+      setSuccessBanner(
+        `Successfully transferred ${formatCurrency(transferAmount)} from ${fromAcc.accountName} to destination account.`
+      );
+      setTimeout(() => setSuccessBanner(null), 5000);
+    } catch (err) {
+      alert(apiErrorMessage(err, "Transfer failed."));
+    }
   };
 
   return (

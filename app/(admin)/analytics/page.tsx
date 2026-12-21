@@ -1,15 +1,15 @@
 "use client";
 
-import React, { Suspense, useMemo } from "react";
+import React, { Suspense } from "react";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { Boxes, LineChart, Package, RotateCcw, Search, Truck, Users } from "lucide-react";
 import { useAppStore } from "@/lib/store/AppStore";
-import { comparePrevious } from "@/lib/db/analytics-data";
 import { PageHeader, Tabs, btn } from "@/components/ui";
 import { DateRangePicker } from "@/components/dashboard/DateRangePicker";
 import { compareLabel } from "@/components/analytics/format";
-import { useDateRange, useLiveHistory } from "@/components/analytics/useAnalytics";
+import { useReport, useReportRange } from "@/components/analytics/useReport";
+import { ErrorBanner } from "@/components/analytics/primitives";
 import { SalesTab } from "@/components/analytics/tabs/SalesTab";
 import { ProductsTab } from "@/components/analytics/tabs/ProductsTab";
 import { CustomersTab } from "@/components/analytics/tabs/CustomersTab";
@@ -35,18 +35,18 @@ function AnalyticsHub() {
   const router = useRouter();
   const pathname = usePathname();
   const params = useSearchParams();
-  const history = useLiveHistory();
-  const [range, setRange] = useDateRange("30d");
+  const [range, setRange] = useReportRange("30d");
+  const report = useReport(range);
 
   const tabs = TABS.filter((t) => !t.module || can(t.module));
   const requested = params.get("tab") as TabId | null;
   const active = tabs.find((t) => t.id === requested) ?? tabs[0];
 
-  const cmp = useMemo(() => comparePrevious(range, history), [range, history]);
   const props: TabProps = {
-    history,
+    history: report.history,
     range,
-    cmp,
+    cmp: report.cmp,
+    report,
     canExport: can("analytics", "export"),
     showFinance: can("accounts"),
     compareLabel: compareLabel(range),
@@ -70,6 +70,7 @@ function AnalyticsHub() {
           </>
         }
       />
+      {report.error && <ErrorBanner message={report.error} onRetry={report.refetch} />}
       <Tabs label="Report" value={active.id} onChange={selectTab} tabs={tabs.map(({ id, label, icon }) => ({ id, label, icon }))} />
       <div role="tabpanel" aria-label={`${active.label} report`}>
         <Active {...props} />

@@ -435,3 +435,115 @@ export function MiniStat({
   );
 }
 
+
+/* ------------------------------------------------------------------ */
+/* Loading, error and empty states                                     */
+/* ------------------------------------------------------------------ */
+
+/** Grey placeholder block while data loads. */
+export function Skeleton({ className }: { className?: string }) {
+  return <div className={cn("animate-pulse rounded-lg bg-slate-100", className)} aria-hidden />;
+}
+
+/** Placeholder body for a chart or list card. */
+export function LoadingBlock({ height = 220, rows }: { height?: number; rows?: number }) {
+  return (
+    <div role="status" aria-label="Loading" className="space-y-2">
+      {rows ? (
+        Array.from({ length: rows }, (_, i) => <Skeleton key={i} className="h-9 w-full" />)
+      ) : (
+        <div style={{ height }} className="animate-pulse rounded-lg bg-slate-100" />
+      )}
+      <span className="sr-only">Loading…</span>
+    </div>
+  );
+}
+
+/** Placeholder for a KPI tile. */
+export function KpiSkeleton() {
+  return (
+    <div className="rounded-xl border border-slate-200/80 bg-white p-4 shadow-sm" role="status" aria-label="Loading">
+      <Skeleton className="h-4 w-24" />
+      <Skeleton className="mt-3 h-7 w-32" />
+      <Skeleton className="mt-2 h-3 w-20" />
+      <span className="sr-only">Loading…</span>
+    </div>
+  );
+}
+
+/** A request failed: say so in plain words and offer a retry. */
+export function ErrorNote({ message, onRetry, className }: { message: string; onRetry?: () => void; className?: string }) {
+  return (
+    <div role="alert" className={cn("flex flex-col items-center gap-2 py-8 text-center text-sm", className)}>
+      <p className="text-rose-700">{message}</p>
+      {onRetry && (
+        <button
+          type="button"
+          onClick={onRetry}
+          className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50"
+        >
+          Try again
+        </button>
+      )}
+    </div>
+  );
+}
+
+/** Nothing to show for this period. */
+export function EmptyNote({ text, icon: Icon }: { text: string; icon?: React.ElementType }) {
+  return (
+    <div className="flex flex-col items-center gap-2 py-8 text-center text-sm text-apptext-secondary">
+      {Icon && <Icon className="size-6 text-slate-400" aria-hidden />}
+      {text}
+    </div>
+  );
+}
+
+/** Wide banner for a page whose main data failed to load. */
+export function ErrorBanner({ message, onRetry }: { message: string; onRetry?: () => void }) {
+  return (
+    <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800">
+      <span>{message}</span>
+      {onRetry && (
+        <button
+          type="button"
+          onClick={onRetry}
+          className="rounded-lg border border-rose-200 bg-white px-3 py-1.5 text-xs font-semibold text-rose-700 transition hover:bg-rose-100"
+        >
+          Try again
+        </button>
+      )}
+    </div>
+  );
+}
+
+/**
+ * Shows a loader, an error or the empty text instead of `children` when needed.
+ * Use inside a ChartCard body.
+ */
+export function CardState({
+  loading,
+  error,
+  onRetry,
+  empty,
+  emptyText = "No data for this period",
+  emptyIcon,
+  height,
+  rows,
+  children,
+}: {
+  loading?: boolean;
+  error?: string | null;
+  onRetry?: () => void;
+  empty?: boolean;
+  emptyText?: string;
+  emptyIcon?: React.ElementType;
+  height?: number;
+  rows?: number;
+  children: React.ReactNode;
+}) {
+  if (loading) return <LoadingBlock height={height} rows={rows} />;
+  if (error) return <ErrorNote message={error} onRetry={onRetry} />;
+  if (empty) return <EmptyNote text={emptyText} icon={emptyIcon} />;
+  return <>{children}</>;
+}
