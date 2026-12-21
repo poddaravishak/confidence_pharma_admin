@@ -8,6 +8,7 @@ import {
   Bike,
   Boxes,
   Building2,
+  Calculator,
   Contact,
   FileText,
   History,
@@ -77,6 +78,7 @@ const navGroups: { label: string; items: NavItem[] }[] = [
       { label: "Payroll", href: "/payroll", icon: Contact, module: "accounts" },
       { label: "Expenses", href: "/accounts/expenses", icon: Receipt, module: "accounts" },
       { label: "Profit & loss", href: "/accounts/profit-loss", icon: TrendingUp, module: "accounts" },
+      { label: "Order profit & loss", href: "/accounts/order-profit", icon: Calculator, module: "accounts" },
     ],
   },
   {
