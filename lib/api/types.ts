@@ -56,7 +56,30 @@ export interface ApiErrorShape {
 export function apiErrorMessage(err: unknown, fallback = "Something went wrong. Please try again."): string {
   if (!err || typeof err !== "object") return fallback;
   const e = err as { status?: unknown; data?: unknown; error?: string; message?: string };
-  const data = e.data as { error?: { message?: string } ; message?: string } | undefined;
+  const data = e.data as
+    | {
+        error?: {
+          message?: string;
+          fields?: Record<string, string>;
+          details?: { fieldErrors?: Record<string, string[]>; formErrors?: string[] };
+        };
+        message?: string;
+      }
+    | undefined;
+  const fields = data?.error?.fields;
+  if (fields && Object.keys(fields).length > 0 && data?.error?.message === "Validation failed") {
+    return `Validation failed (${Object.entries(fields)
+      .slice(0, 3)
+      .map(([k, v]) => `${k}: ${v}`)
+      .join("; ")})`;
+  }
+  const fieldErrors = data?.error?.details?.fieldErrors;
+  if (fieldErrors && Object.keys(fieldErrors).length > 0 && data?.error?.message === "Validation failed") {
+    const list = Object.entries(fieldErrors)
+      .flatMap(([k, msgs]) => (msgs?.[0] ? [`${k}: ${msgs[0]}`] : []))
+      .slice(0, 3);
+    if (list.length > 0) return `Validation failed (${list.join("; ")})`;
+  }
   if (data?.error?.message) return data.error.message;
   if (data?.message) return data.message;
   if (e.status === "FETCH_ERROR") return "Cannot reach the server. Check that the API is running.";

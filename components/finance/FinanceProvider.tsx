@@ -167,7 +167,11 @@ export interface PaySummary {
   additions: number;
   deductions: number;
   net: number;
+  paidTotal: number;
+  remaining: number;
+  status: "PAID" | "PARTIAL" | "UNPAID";
   items: PayItem[];
+  payments: SalaryPayment[];
   payment?: SalaryPayment;
 }
 
@@ -181,7 +185,7 @@ interface FinanceCtx {
   addPayItem: (i: Omit<PayItem, "id">) => void;
   removePayItem: (id: string) => void;
   payments: SalaryPayment[];
-  paySalary: (staffId: string, month: string, paidFrom: PaidFrom) => SalaryPayment | null;
+  paySalary: (staffId: string, month: string, paidFrom: PaidFrom, amount?: number) => SalaryPayment | null;
   undoPayment: (id: string) => void;
   summaryFor: (staffId: string, month: string) => PaySummary;
 
@@ -391,30 +395,56 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
       const additions = items.filter((i) => payItemKind(i.kind).adds).reduce((t, i) => t + i.amount, 0);
       const deductions = items.filter((i) => !payItemKind(i.kind).adds).reduce((t, i) => t + i.amount, 0);
       const salary = s?.salary ?? 0;
-      const payment = payments.find((p) => p.staffId === staffId && p.month === month);
-      return { salary, additions, deductions, net: Math.max(0, salary + additions - deductions), items, payment };
+      const net = Math.max(0, salary + additions - deductions);
+      const monthPayments = payments
+        .filter((p) => p.staffId === staffId && p.month === month)
+        .sort((a, b) => b.paidOn.localeCompare(a.paidOn));
+      const paidTotal = Math.round(monthPayments.reduce((t, p) => t + p.amount, 0) * 100) / 100;
+      const remaining = Math.max(0, Math.round((net - paidTotal) * 100) / 100);
+      const status: PaySummary["status"] =
+        net > 0 && remaining <= 0.01 ? "PAID" : paidTotal > 0 ? "PARTIAL" : "UNPAID";
+      return {
+        salary,
+        additions,
+        deductions,
+        net,
+        paidTotal,
+        remaining,
+        status,
+        items,
+        payments: monthPayments,
+        payment: monthPayments[0],
+      };
     },
     [staff, payItems, payments]
   );
 
-  const paySalary: FinanceCtx["paySalary"] = (staffId, month, paidFrom) => {
+  const paySalary: FinanceCtx["paySalary"] = (staffId, month, paidFrom, amount) => {
     const s = staff.find((x) => x.id === staffId);
     const sum = summaryFor(staffId, month);
-    if (!s || sum.payment || sum.net <= 0) return null;
-    const p: SalaryPayment = { id: uid("sp"), staffId, month, amount: sum.net, paidFrom, paidOn: today(), by };
+    const payAmount = amount !== undefined ? Math.round(amount * 100) / 100 : sum.remaining;
+    if (!s || sum.remaining <= 0 || payAmount <= 0 || payAmount > sum.remaining + 0.01) return null;
+    const isPartial = payAmount < sum.remaining - 0.01;
+    const p: SalaryPayment = { id: uid("sp"), staffId, month, amount: payAmount, paidFrom, paidOn: today(), by };
     setPayments((prev) => [p, ...prev]);
-    logAudit("SALARY_PAID", "PAYROLL", `${s.name}: ${formatCurrency(p.amount)} for ${monthLabel(month)} from ${paidFrom}.`);
-    notify(`Salary paid to ${s.name}.`);
+    logAudit(
+      isPartial ? "SALARY_PARTIAL_PAID" : "SALARY_PAID",
+      "PAYROLL",
+      `${s.name}: ${formatCurrency(p.amount)} (${isPartial ? "partial" : "full"}) for ${monthLabel(month)} from ${paidFrom}.`
+    );
+    notify(isPartial ? `Partial salary (${formatCurrency(payAmount)}) paid to ${s.name}.` : `Salary paid to ${s.name}.`);
     const accId = walletIdFor(paidFrom);
-    if (hasToken && isUuid(staffId) && accId) {
+    if (hasToken && isUuid(staffId)) {
       const [y, m] = month.split("-").map(Number);
       void disburseSalary({
         employeeId: staffId,
-        financialAccountId: accId,
+        financialAccountId: accId ?? null,
         salaryYear: y,
         salaryMonth: m,
         bonusAmount: sum.additions,
         deductionAmount: sum.deductions,
+        amount: payAmount,
+        paidFrom,
       })
         .unwrap()
         .catch(failed("Salary payment"));
