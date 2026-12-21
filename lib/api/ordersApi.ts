@@ -59,15 +59,20 @@ export const ordersApi = baseApi.injectEndpoints({
       transformResponse: (r: ApiEnvelope<DeliveryPersonnel[]>) => unwrapPage(r),
       providesTags: (res) => pageTags("Rider", res),
     }),
-    createRider: b.mutation<DeliveryPersonnel, Partial<DeliveryPersonnel>>({
+    createRider: b.mutation<DeliveryPersonnel, Partial<DeliveryPersonnel> & { email?: string; password?: string }>({
       query: (body) => ({ url: "/riders", method: "POST", body }),
       transformResponse: (r: ApiEnvelope<DeliveryPersonnel>) => unwrap(r),
-      invalidatesTags: [{ type: "Rider", id: "LIST" }, { type: "Employee", id: "LIST" }],
+      invalidatesTags: [{ type: "Rider", id: "LIST" }, { type: "Employee", id: "LIST" }, { type: "User", id: "LIST" }],
     }),
-    updateRider: b.mutation<DeliveryPersonnel, { id: string; body: Partial<DeliveryPersonnel> }>({
+    updateRider: b.mutation<DeliveryPersonnel, { id: string; body: Partial<DeliveryPersonnel> & { email?: string; password?: string } }>({
       query: ({ id, body }) => ({ url: `/riders/${id}`, method: "PATCH", body }),
       transformResponse: (r: ApiEnvelope<DeliveryPersonnel>) => unwrap(r),
-      invalidatesTags: (_r, _e, { id }) => [{ type: "Rider", id }, { type: "Rider", id: "LIST" }],
+      invalidatesTags: (_r, _e, { id }) => [{ type: "Rider", id }, { type: "Rider", id: "LIST" }, { type: "User", id: "LIST" }],
+    }),
+    resetRiderPassword: b.mutation<{ id: string; email: string; hasLogin: boolean }, { id: string; email?: string; password: string }>({
+      query: ({ id, ...body }) => ({ url: `/riders/${id}/reset-password`, method: "POST", body }),
+      transformResponse: (r: ApiEnvelope<{ id: string; email: string; hasLogin: boolean }>) => unwrap(r),
+      invalidatesTags: [{ type: "Rider", id: "LIST" }, { type: "User", id: "LIST" }],
     }),
     deleteRider: b.mutation<void, string>({
       query: (id) => ({ url: `/riders/${id}`, method: "DELETE" }),
@@ -138,6 +143,111 @@ export const ordersApi = baseApi.injectEndpoints({
         { type: "Wallet", id: "LIST" },
       ],
     }),
+    receiveSettlement: b.mutation<RiderSettlement, { id: string; cashReceived: number; note?: string; financialAccountId?: string }>({
+      query: ({ id, ...body }) => ({ url: `/rider-settlements/${id}/receive`, method: "POST", body }),
+      transformResponse: (r: ApiEnvelope<RiderSettlement>) => unwrap(r),
+      invalidatesTags: [
+        { type: "Settlement", id: "LIST" },
+        { type: "Rider", id: "LIST" },
+        { type: "DeliveryRun", id: "LIST" },
+        { type: "Wallet", id: "LIST" },
+      ],
+    }),
+    rejectSettlement: b.mutation<RiderSettlement, { id: string; note?: string }>({
+      query: ({ id, ...body }) => ({ url: `/rider-settlements/${id}/reject`, method: "POST", body }),
+      transformResponse: (r: ApiEnvelope<RiderSettlement>) => unwrap(r),
+      invalidatesTags: [{ type: "Settlement", id: "LIST" }],
+    }),
+
+    /* Rider self-service app */
+    riderMyRun: b.query<{
+      rider: DeliveryPersonnel;
+      activeRun: (DeliveryRun & { runNumber: string; status: DeliveryRun["status"] }) | null;
+      stops: Array<{
+        stopSequence: number;
+        id: string;
+        orderNumber: string;
+        orderStatus: Order["orderStatus"];
+        paymentStatus: Order["paymentStatus"];
+        paymentMethod: string;
+        grandTotal: number;
+        paidAmount: number;
+        dueAmount: number;
+        customerName: string;
+        phone: string;
+        address: string;
+        landmark: string | null;
+        latitude: number | null;
+        longitude: number | null;
+        notes: string | null;
+        deliveryType: "STANDARD" | "EXPRESS" | "COLD_CHAIN";
+        deliveryChallanNumber: string | null;
+        deliveredAt: string | null;
+        items: Array<{
+          id: string;
+          productId: string;
+          productName: string;
+          packSizeName: string;
+          quantity: number;
+          unitPrice: number;
+          lineTotal: number;
+          deliveredQuantity?: number | null;
+          returnedQuantity?: number;
+        }>;
+      }>;
+      stats: { delivered: number; partial: number; failed: number };
+    }, string | void>({
+      query: (riderId) => (riderId ? `/rider/my-run?riderId=${encodeURIComponent(riderId)}` : "/rider/my-run"),
+      transformResponse: (r: ApiEnvelope<any>) => unwrap(r),
+      providesTags: [{ type: "DeliveryRun", id: "LIST" }, { type: "Order", id: "LIST" }, { type: "Rider", id: "LIST" }],
+    }),
+    riderVerifyLoad: b.mutation<void, { runId: string; riderId?: string }>({
+      query: ({ runId, riderId }) => ({
+        url: riderId ? `/rider/runs/${runId}/verify-load?riderId=${encodeURIComponent(riderId)}` : `/rider/runs/${runId}/verify-load`,
+        method: "POST",
+      }),
+      invalidatesTags: [{ type: "DeliveryRun", id: "LIST" }],
+    }),
+    riderStartRun: b.mutation<void, { runId: string; riderId?: string }>({
+      query: ({ runId, riderId }) => ({
+        url: riderId ? `/rider/runs/${runId}/start?riderId=${encodeURIComponent(riderId)}` : `/rider/runs/${runId}/start`,
+        method: "POST",
+      }),
+      invalidatesTags: [{ type: "DeliveryRun", id: "LIST" }, { type: "Order", id: "LIST" }],
+    }),
+    riderDeliverOrder: b.mutation<unknown, { orderId: string; riderId?: string; body: Record<string, unknown> }>({
+      query: ({ orderId, riderId, body }) => ({
+        url: riderId ? `/rider/orders/${orderId}/deliver?riderId=${encodeURIComponent(riderId)}` : `/rider/orders/${orderId}/deliver`,
+        method: "POST",
+        body,
+      }),
+      invalidatesTags: [
+        { type: "DeliveryRun", id: "LIST" },
+        { type: "Order", id: "LIST" },
+        { type: "Rider", id: "LIST" },
+        { type: "Settlement", id: "LIST" },
+        { type: "Return", id: "LIST" },
+      ],
+    }),
+    riderReturns: b.query<Array<Record<string, unknown>>, string | void>({
+      query: (riderId) => (riderId ? `/rider/returns?riderId=${encodeURIComponent(riderId)}` : "/rider/returns"),
+      transformResponse: (r: ApiEnvelope<Array<Record<string, unknown>>>) => unwrap(r),
+      providesTags: [{ type: "Return", id: "LIST" }],
+    }),
+    riderCash: b.query<{
+      cashInHand: number;
+      pendingHandoverTotal: number;
+      settlements: RiderSettlement[];
+    }, string | void>({
+      query: (riderId) => (riderId ? `/rider/cash?riderId=${encodeURIComponent(riderId)}` : "/rider/cash"),
+      transformResponse: (r: ApiEnvelope<{ cashInHand: number; pendingHandoverTotal: number; settlements: RiderSettlement[] }>) => unwrap(r),
+      providesTags: [{ type: "Settlement", id: "LIST" }, { type: "Rider", id: "LIST" }],
+    }),
+    riderSubmitHandover: b.mutation<RiderSettlement, { amount: number; note?: string }>({
+      query: (body) => ({ url: "/rider/cash/handover", method: "POST", body }),
+      transformResponse: (r: ApiEnvelope<RiderSettlement>) => unwrap(r),
+      invalidatesTags: [{ type: "Settlement", id: "LIST" }, { type: "Rider", id: "LIST" }],
+    }),
   }),
 });
 
@@ -152,6 +262,7 @@ export const {
   useRidersQuery,
   useCreateRiderMutation,
   useUpdateRiderMutation,
+  useResetRiderPasswordMutation,
   useDeleteRiderMutation,
   useDeliveryRulesQuery,
   useCreateDeliveryRuleMutation,
@@ -163,4 +274,13 @@ export const {
   useStartRunMutation,
   useSettlementsQuery,
   useSettleRiderMutation,
+  useReceiveSettlementMutation,
+  useRejectSettlementMutation,
+  useRiderMyRunQuery,
+  useRiderVerifyLoadMutation,
+  useRiderStartRunMutation,
+  useRiderDeliverOrderMutation,
+  useRiderReturnsQuery,
+  useRiderCashQuery,
+  useRiderSubmitHandoverMutation,
 } = ordersApi;

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { Suspense, useEffect, useState } from "react";
+import React, { Suspense, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import {
@@ -13,30 +13,33 @@ import {
   ExternalLink,
   Eye,
   FileText,
+  History,
   Info,
   MapPin,
   PackageCheck,
   Phone,
   Play,
+  RotateCcw,
   Route,
   Snowflake,
   Truck,
 } from "lucide-react";
-import { DeliveryPersonnel, DeliveryRun, Order } from "@/lib/types";
+import { DeliveryPersonnel, DeliveryRun, Order, OrderStatus, ReturnRecord } from "@/lib/types";
 import { cn, formatCurrency } from "@/lib/utils";
 import { formatDateTime } from "@/lib/inventory";
-import { amountToCollect, isClosedStatus, ORDER_STATUS_META } from "@/lib/orders";
+import { amountToCollect, isClosedStatus, ORDER_STATUS_META, RETURN_REASON_META, RETURN_SOURCE_META, RETURN_STATUS_META } from "@/lib/orders";
 import { useDeliveryRulesQuery } from "@/lib/api/ordersApi";
 import { OPS_TODAY } from "@/lib/db/operations-data";
 import { useAppStore } from "@/lib/store/AppStore";
-import { Badge, btn, Card, CardHeader, EmptyState, Modal, PageHeader, SearchInput, StatCard, Tabs } from "@/components/ui";
+import { Badge, btn, Card, CardHeader, EmptyState, FilterPills, inputClass, Modal, PageHeader, SearchInput, StatCard, Tabs } from "@/components/ui";
+import { FormSelect } from "@/components/ui/select";
 import { DeliveryTypeTag, RIDER_STATUS, RiderAvatar, RUN_STATUS_META, VEHICLE_LABEL } from "@/components/delivery/shared";
 import { DeliveryOutcomeForm } from "@/components/delivery/DeliveryOutcomeForm";
 import { SettlementModal } from "@/components/delivery/SettlementModal";
 import { ChallanModal, LoadSheetModal } from "@/components/delivery/Documents";
 import { Pagination, usePagination } from "@/components/ui/pagination";
 
-type Tab = "dispatch" | "runs" | "zones";
+type Tab = "dispatch" | "runs" | "history" | "zones";
 
 /** Rider tabs that used to live here now open in Rider management. */
 const MOVED_TO_RIDERS: Record<string, string> = { custody: "custody", settlement: "settlement", riders: "riders" };
@@ -70,7 +73,7 @@ function DeliveryBoardFromUrl() {
   }, [moved, router]);
 
   if (moved) return null;
-  const tab: Tab = raw === "runs" || raw === "zones" ? raw : "dispatch";
+  const tab: Tab = raw === "runs" || raw === "history" || raw === "zones" ? raw : "dispatch";
   return <DeliveryBoard key={tab} initialTab={tab} />;
 }
 
@@ -81,6 +84,13 @@ function DeliveryBoard({ initialTab }: { initialTab: Tab }) {
   const ready = orders.filter((o) => o.orderStatus === "PACKED");
   const preparing = orders.filter((o) => PREPARING.includes(o.orderStatus));
   const activeRuns = runs.filter((r) => r.status !== "SETTLED");
+  const historyOrders = useMemo(
+    () =>
+      orders
+        .filter((o) => isClosedStatus(o.orderStatus))
+        .sort((a, b) => (b.deliveredAt ?? b.timeline?.at(-1)?.at ?? b.createdAt).localeCompare(a.deliveredAt ?? a.timeline?.at(-1)?.at ?? a.createdAt)),
+    [orders]
+  );
   const openStops = activeRuns.flatMap((r) => r.orderIds).filter((id) => orderById[id] && !isClosedStatus(orderById[id].orderStatus)).length;
   const todayIssues = orders.filter(
     (o) => (o.orderStatus === "PARTIALLY_DELIVERED" || o.orderStatus === "FAILED_DELIVERY") && (o.timeline?.at(-1)?.at ?? "").slice(0, 10) >= OPS_TODAY
@@ -89,6 +99,7 @@ function DeliveryBoard({ initialTab }: { initialTab: Tab }) {
   const tabs: { id: Tab; label: string; count?: number; icon: React.ElementType }[] = [
     { id: "dispatch", label: "Dispatch", count: ready.length, icon: ClipboardList },
     { id: "runs", label: "Live runs", count: activeRuns.length, icon: Route },
+    { id: "history", label: "History", count: historyOrders.length, icon: History },
     { id: "zones", label: "Zones & charges", icon: MapPin },
   ];
 
@@ -124,6 +135,7 @@ function DeliveryBoard({ initialTab }: { initialTab: Tab }) {
 
       {tab === "dispatch" && <DispatchTab ready={ready} preparing={preparing} canCreate={can("delivery", "create")} />}
       {tab === "runs" && <RunsTab runs={activeRuns} />}
+      {tab === "history" && <HistoryTab orders={historyOrders} />}
       {tab === "zones" && <ZonesTab />}
     </div>
   );
@@ -697,6 +709,510 @@ function RunDetailsModal({
             })
           )}
         </div>
+      </div>
+    </Modal>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* Delivery History                                                    */
+/* ------------------------------------------------------------------ */
+
+type HistoryStatusFilter = "ALL" | "DELIVERED" | "PARTIALLY_DELIVERED" | "FAILED_DELIVERY" | "RETURNED" | "CANCELLED";
+
+function HistoryTab({ orders }: { orders: Order[] }) {
+  const { returns, runs, riders, riderById } = useAppStore();
+  const [query, setQuery] = useState("");
+  const [statusFilter, setStatusFilter] = useState<HistoryStatusFilter>("ALL");
+  const [riderFilter, setRiderFilter] = useState("ALL");
+  const [onlyWithReturn, setOnlyWithReturn] = useState(false);
+  const [detailsOrder, setDetailsOrder] = useState<Order | null>(null);
+
+  const runById = useMemo(() => Object.fromEntries(runs.map((r) => [r.id, r])), [runs]);
+  const returnsByOrder = useMemo(() => {
+    const map = new Map<string, ReturnRecord[]>();
+    for (const r of returns) {
+      const list = map.get(r.orderId) ?? [];
+      list.push(r);
+      map.set(r.orderId, list);
+    }
+    return map;
+  }, [returns]);
+
+  const counts = useMemo(() => {
+    const c: Record<HistoryStatusFilter, number> = {
+      ALL: orders.length,
+      DELIVERED: 0,
+      PARTIALLY_DELIVERED: 0,
+      FAILED_DELIVERY: 0,
+      RETURNED: 0,
+      CANCELLED: 0,
+    };
+    for (const o of orders) {
+      if (o.orderStatus in c) c[o.orderStatus as keyof typeof c]++;
+    }
+    return c;
+  }, [orders]);
+
+  const rows = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return orders.filter((o) => {
+      if (statusFilter !== "ALL" && o.orderStatus !== statusFilter) return false;
+      if (riderFilter !== "ALL" && o.assignedRider?.id !== riderFilter) return false;
+      const orderReturns = returnsByOrder.get(o.id) ?? [];
+      if (onlyWithReturn && orderReturns.length === 0) return false;
+      if (!q) return true;
+      const runNo = o.runId ? runById[o.runId]?.runNumber ?? "" : "";
+      const retNos = orderReturns.map((r) => r.returnNumber).join(" ");
+      return [
+        o.orderNumber,
+        o.deliveryChallanNumber ?? "",
+        o.customerName,
+        o.phone,
+        o.assignedRider?.name ?? "",
+        runNo,
+        retNos,
+      ].some((f) => f.toLowerCase().includes(q));
+    });
+  }, [orders, query, statusFilter, riderFilter, onlyWithReturn, returnsByOrder, runById]);
+
+  const summary = useMemo(() => {
+    let collected = 0;
+    let returnedValue = 0;
+    let withReturnCount = 0;
+    for (const o of rows) {
+      collected += o.deliveryProof?.amountCollected ?? o.paidAmount ?? 0;
+      const rets = returnsByOrder.get(o.id) ?? [];
+      if (rets.length > 0) withReturnCount++;
+      returnedValue += rets.reduce((s, r) => s + r.totalValue, 0);
+    }
+    return { collected, returnedValue, withReturnCount };
+  }, [rows, returnsByOrder]);
+
+  const pager = usePagination(rows, {
+    itemLabel: "deliveries",
+    resetKey: [query, statusFilter, riderFilter, onlyWithReturn],
+  });
+
+  return (
+    <div className="space-y-4">
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <div className="rounded-xl border border-slate-200/80 bg-white px-4 py-3 shadow-sm">
+          <p className="text-xs text-apptext-secondary">Completed deliveries</p>
+          <p className="mt-0.5 text-xl font-bold tabular-nums text-apptext-primary">{rows.length}</p>
+        </div>
+        <div className="rounded-xl border border-slate-200/80 bg-white px-4 py-3 shadow-sm">
+          <p className="text-xs text-apptext-secondary">Total collected</p>
+          <p className="mt-0.5 text-xl font-bold tabular-nums text-emerald-700">{formatCurrency(summary.collected)}</p>
+        </div>
+        <div className="rounded-xl border border-slate-200/80 bg-white px-4 py-3 shadow-sm">
+          <p className="text-xs text-apptext-secondary">Orders with returns</p>
+          <p className="mt-0.5 text-xl font-bold tabular-nums text-amber-700">{summary.withReturnCount}</p>
+        </div>
+        <div className="rounded-xl border border-slate-200/80 bg-white px-4 py-3 shadow-sm">
+          <p className="text-xs text-apptext-secondary">Returned value</p>
+          <p className="mt-0.5 text-xl font-bold tabular-nums text-teal-700">{formatCurrency(summary.returnedValue)}</p>
+        </div>
+      </div>
+
+      <Card className="overflow-hidden">
+        <div className="space-y-3 border-b border-slate-200 p-3 sm:p-4">
+          <FilterPills
+            label="Delivery outcome"
+            value={statusFilter}
+            onChange={setStatusFilter}
+            options={[
+              { id: "ALL", label: "All", count: counts.ALL },
+              { id: "DELIVERED", label: "Delivered", count: counts.DELIVERED },
+              { id: "PARTIALLY_DELIVERED", label: "Partial", count: counts.PARTIALLY_DELIVERED },
+              { id: "FAILED_DELIVERY", label: "Failed", count: counts.FAILED_DELIVERY },
+              { id: "RETURNED", label: "Returned", count: counts.RETURNED },
+              { id: "CANCELLED", label: "Cancelled", count: counts.CANCELLED },
+            ]}
+          />
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+            <SearchInput
+              value={query}
+              onChange={setQuery}
+              placeholder="Search order no., customer, rider, run no. or return no."
+              className="flex-1"
+            />
+            <FormSelect
+              aria-label="Rider"
+              value={riderFilter}
+              onChange={(e) => setRiderFilter(e.target.value)}
+              className={cn(inputClass, "sm:w-48")}
+            >
+              <option value="ALL">All riders</option>
+              {riders.map((r) => (
+                <option key={r.id} value={r.id}>
+                  {r.name}
+                </option>
+              ))}
+            </FormSelect>
+            <button
+              type="button"
+              onClick={() => setOnlyWithReturn((v) => !v)}
+              className={cn(
+                btn.small,
+                "h-10 shrink-0",
+                onlyWithReturn && "border-teal-300 bg-teal-50 text-teal-800"
+              )}
+            >
+              <RotateCcw className="size-3.5" aria-hidden />
+              Has return
+            </button>
+          </div>
+        </div>
+
+        {rows.length === 0 ? (
+          <EmptyState
+            icon={History}
+            title="No delivery history yet"
+            description={orders.length === 0 ? "Completed, partial, failed, or returned deliveries will appear here." : "Try another filter or search term."}
+          />
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[960px] text-left text-sm">
+              <thead className="bg-surface text-xs font-medium text-apptext-secondary">
+                <tr>
+                  <th className="px-4 py-2.5">Order / Run</th>
+                  <th className="px-3 py-2.5">Customer</th>
+                  <th className="px-3 py-2.5">Rider</th>
+                  <th className="px-3 py-2.5">Date</th>
+                  <th className="px-3 py-2.5">Outcome</th>
+                  <th className="px-3 py-2.5">Return</th>
+                  <th className="px-3 py-2.5 text-right">Total · Paid</th>
+                  <th className="py-2.5 pl-3 pr-4 text-right">
+                    <span className="sr-only">Actions</span>
+                  </th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {pager.items.map((o) => {
+                  const meta = ORDER_STATUS_META[o.orderStatus];
+                  const run = o.runId ? runById[o.runId] : undefined;
+                  const rider = o.assignedRider ?? (run ? riderById[run.riderId] : undefined);
+                  const orderReturns = returnsByOrder.get(o.id) ?? [];
+                  const retPacks = orderReturns.reduce((s, r) => s + r.lines.reduce((n, l) => n + l.quantity, 0), 0);
+                  const retVal = orderReturns.reduce((s, r) => s + r.totalValue, 0);
+                  const closedAt = o.deliveredAt ?? o.timeline?.at(-1)?.at ?? o.createdAt;
+                  return (
+                    <tr key={o.id} className="align-middle transition hover:bg-surface/60">
+                      <td className="px-4 py-3">
+                        <button
+                          type="button"
+                          onClick={() => setDetailsOrder(o)}
+                          className="font-mono text-sm font-semibold text-brand-primary hover:underline"
+                        >
+                          {o.orderNumber}
+                        </button>
+                        <p className="font-mono text-[11px] text-apptext-secondary">
+                          {run ? run.runNumber : o.deliveryChallanNumber || "—"}
+                        </p>
+                      </td>
+                      <td className="px-3 py-3">
+                        <p className="font-medium text-apptext-primary">{o.customerName}</p>
+                        <p className="text-xs tabular-nums text-apptext-secondary">{o.phone || "—"}</p>
+                      </td>
+                      <td className="px-3 py-3 text-apptext-primary">
+                        {rider ? (
+                          <>
+                            <p className="font-medium">{rider.name}</p>
+                            <p className="text-xs text-apptext-secondary">{VEHICLE_LABEL[rider.vehicleType]}</p>
+                          </>
+                        ) : (
+                          <span className="text-slate-400">—</span>
+                        )}
+                      </td>
+                      <td className="px-3 py-3 text-xs text-apptext-secondary whitespace-nowrap">
+                        {formatDateTime(closedAt)}
+                      </td>
+                      <td className="px-3 py-3">
+                        <Badge className={meta.badge}>{meta.label}</Badge>
+                      </td>
+                      <td className="px-3 py-3">
+                        {orderReturns.length > 0 ? (
+                          <div className="space-y-0.5">
+                            <Badge className="border-teal-200 bg-teal-50 text-teal-700">
+                              <RotateCcw className="size-3" aria-hidden /> {orderReturns.length} return{orderReturns.length > 1 ? "s" : ""} ({retPacks} pack)
+                            </Badge>
+                            <p className="text-xs tabular-nums text-teal-800">{formatCurrency(retVal)}</p>
+                          </div>
+                        ) : (
+                          <span className="text-xs text-slate-400">No return</span>
+                        )}
+                      </td>
+                      <td className="px-3 py-3 text-right tabular-nums">
+                        <p className="font-semibold text-apptext-primary">{formatCurrency(o.grandTotal)}</p>
+                        <p className="text-xs text-apptext-secondary">
+                          Paid <span className="font-medium text-emerald-700">{formatCurrency(o.deliveryProof?.amountCollected ?? o.paidAmount)}</span>
+                          {o.dueAmount > 0 && (
+                            <span className="ml-1 text-rose-600">· Due {formatCurrency(o.dueAmount)}</span>
+                          )}
+                        </p>
+                      </td>
+                      <td className="py-3 pl-3 pr-4 text-right whitespace-nowrap">
+                        <button onClick={() => setDetailsOrder(o)} className={btn.small}>
+                          <Eye className="size-3.5" aria-hidden /> Details
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+        <Pagination {...pager.props} />
+      </Card>
+
+      {detailsOrder && (
+        <DeliveryHistoryDetailsModal
+          order={detailsOrder}
+          run={detailsOrder.runId ? runById[detailsOrder.runId] : undefined}
+          orderReturns={returnsByOrder.get(detailsOrder.id) ?? []}
+          onClose={() => setDetailsOrder(null)}
+        />
+      )}
+    </div>
+  );
+}
+
+function DeliveryHistoryDetailsModal({
+  order: o,
+  run,
+  orderReturns,
+  onClose,
+}: {
+  order: Order;
+  run?: DeliveryRun;
+  orderReturns: ReturnRecord[];
+  onClose: () => void;
+}) {
+  const { riderById } = useAppStore();
+  const rider = o.assignedRider ?? (run ? riderById[run.riderId] : undefined);
+  const meta = ORDER_STATUS_META[o.orderStatus];
+
+  return (
+    <Modal
+      size="xl"
+      title={`Delivery details · ${o.orderNumber}`}
+      subtitle={`${o.customerName}${run ? ` · ${run.runNumber}` : ""}`}
+      onClose={onClose}
+      footer={
+        <div className="flex w-full items-center justify-between gap-2">
+          <Link href={`/orders/${o.id}`} onClick={onClose} className={btn.secondary}>
+            <ExternalLink className="size-4" aria-hidden /> Open full order
+          </Link>
+          <button onClick={onClose} className={btn.primary}>
+            Close
+          </button>
+        </div>
+      }
+    >
+      <div className="space-y-4">
+        {/* Status & Meta */}
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-surface/60 p-3.5">
+          <div>
+            <p className="font-semibold text-apptext-primary">{o.customerName}</p>
+            <p className="text-xs text-apptext-secondary">
+              <span className="font-mono">{o.orderNumber}</span>
+              {o.deliveryChallanNumber && ` · Challan: ${o.deliveryChallanNumber}`}
+              {run && ` · Run: ${run.runNumber}`}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Badge className={meta.badge}>{meta.label}</Badge>
+            {o.deliveryType && <DeliveryTypeTag type={o.deliveryType} />}
+          </div>
+        </div>
+
+        {/* Customer & Rider */}
+        <div className="grid gap-3 sm:grid-cols-2">
+          <div className="rounded-xl border border-slate-200 bg-white p-3.5 text-xs space-y-1.5">
+            <p className="font-semibold text-apptext-primary">Customer &amp; delivery address</p>
+            <p className="flex items-start gap-1.5 text-apptext-secondary">
+              <MapPin className="mt-0.5 size-3.5 shrink-0 text-slate-400" aria-hidden />
+              <span>
+                {o.address || "No address"}
+                {o.landmark ? ` (${o.landmark})` : ""}
+              </span>
+            </p>
+            <p className="flex items-center gap-1.5 text-apptext-secondary">
+              <Phone className="size-3.5 shrink-0 text-slate-400" aria-hidden />
+              <a href={`tel:${o.phone}`} className="tabular-nums text-apptext-primary hover:underline">
+                {o.phone || "—"}
+              </a>
+            </p>
+            {o.notes && <p className="text-apptext-secondary">Note: <span className="text-apptext-primary">{o.notes}</span></p>}
+          </div>
+          <div className="rounded-xl border border-slate-200 bg-white p-3.5 text-xs space-y-1.5">
+            <p className="font-semibold text-apptext-primary">Rider &amp; timing</p>
+            {rider ? (
+              <p className="text-apptext-secondary">
+                Rider: <strong className="text-apptext-primary">{rider.name}</strong> ({VEHICLE_LABEL[rider.vehicleType]} · {rider.vehiclePlateNo})
+              </p>
+            ) : (
+              <p className="text-apptext-secondary">Rider: —</p>
+            )}
+            <p className="text-apptext-secondary">Ordered: <span className="text-apptext-primary">{formatDateTime(o.createdAt)}</span></p>
+            {o.dispatchedAt && <p className="text-apptext-secondary">Dispatched: <span className="text-apptext-primary">{formatDateTime(o.dispatchedAt)}</span></p>}
+            {o.deliveredAt && <p className="text-apptext-secondary">Delivered: <span className="text-apptext-primary">{formatDateTime(o.deliveredAt)}</span></p>}
+          </div>
+        </div>
+
+        {/* Ordered Items */}
+        <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
+          <div className="border-b border-slate-100 bg-surface/50 px-3.5 py-2 text-xs font-semibold text-apptext-primary">
+            Order items ({o.items.length})
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="border-b border-slate-100 text-apptext-secondary">
+                <tr>
+                  <th className="px-3 py-2 font-medium">Medicine</th>
+                  <th className="px-3 py-2 font-medium">Unit</th>
+                  <th className="px-3 py-2 text-right font-medium">Ordered</th>
+                  <th className="px-3 py-2 text-right font-medium">Delivered</th>
+                  <th className="px-3 py-2 text-right font-medium">Returned</th>
+                  <th className="px-3 py-2 text-right font-medium">Price</th>
+                  <th className="px-3 py-2 text-right font-medium">Total</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {o.items.map((l) => (
+                  <tr key={l.id}>
+                    <td className="px-3 py-2 font-medium text-apptext-primary">{l.productName}</td>
+                    <td className="px-3 py-2 text-apptext-secondary">{l.packSizeName}</td>
+                    <td className="px-3 py-2 text-right tabular-nums">{l.quantity}</td>
+                    <td className="px-3 py-2 text-right tabular-nums text-emerald-700">{l.deliveredQuantity ?? (o.orderStatus === "DELIVERED" ? l.quantity : "—")}</td>
+                    <td className="px-3 py-2 text-right tabular-nums text-teal-700">
+                      {l.returnedQuantity ? `${l.returnedQuantity}${l.returnReason ? ` (${RETURN_REASON_META[l.returnReason]?.label ?? l.returnReason})` : ""}` : "0"}
+                    </td>
+                    <td className="px-3 py-2 text-right tabular-nums">{formatCurrency(l.unitPrice)}</td>
+                    <td className="px-3 py-2 text-right font-semibold tabular-nums">{formatCurrency(l.lineTotal)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        {/* Payment & Delivery Proof */}
+        <div className="rounded-xl border border-slate-200 bg-white p-3.5 text-xs space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap gap-x-4 gap-y-1 text-apptext-secondary">
+              <span>Method: <strong className="text-apptext-primary">{o.paymentMethod}</strong></span>
+              <span>Subtotal: <strong className="tabular-nums text-apptext-primary">{formatCurrency(o.subtotal)}</strong></span>
+              {o.discount > 0 && <span>Discount: <strong className="tabular-nums text-emerald-700">−{formatCurrency(o.discount)}</strong></span>}
+              {o.deliveryCharge > 0 && <span>Delivery: <strong className="tabular-nums text-apptext-primary">{formatCurrency(o.deliveryCharge)}</strong></span>}
+            </div>
+            <div className="flex flex-wrap gap-x-3 gap-y-1 tabular-nums">
+              {o.originalGrandTotal && (
+                <span className="text-slate-400 line-through">{formatCurrency(o.originalGrandTotal)}</span>
+              )}
+              <span>Total: <strong className="text-brand-primary">{formatCurrency(o.grandTotal)}</strong></span>
+              <span>Paid: <strong className="text-emerald-700">{formatCurrency(o.paidAmount)}</strong></span>
+              {o.dueAmount > 0 && <span>Due: <strong className="text-rose-600">{formatCurrency(o.dueAmount)}</strong></span>}
+            </div>
+          </div>
+          {o.deliveryProof && (
+            <p className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-emerald-800">
+              Proof (<strong>{o.deliveryProof.method}</strong>): collected <strong>{formatCurrency(o.deliveryProof.amountCollected)}</strong> via{" "}
+              <strong>{o.deliveryProof.paymentMethod}</strong>
+              {o.deliveryProof.receivedBy ? ` · received by ${o.deliveryProof.receivedBy}` : ""}
+              {o.deliveryProof.capturedAt ? ` · ${formatDateTime(o.deliveryProof.capturedAt)}` : ""}
+            </p>
+          )}
+          {o.failureReason && (
+            <p className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-rose-700">
+              Failure reason: {o.failureReason}
+            </p>
+          )}
+          {o.cancelReason && (
+            <p className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-slate-700">
+              Cancel reason: {o.cancelReason}
+            </p>
+          )}
+        </div>
+
+        {/* Return History */}
+        <div className="space-y-2">
+          <h3 className="flex items-center gap-1.5 text-sm font-semibold text-apptext-primary">
+            <RotateCcw className="size-4 text-teal-700" aria-hidden />
+            Return history ({orderReturns.length})
+          </h3>
+          {orderReturns.length === 0 ? (
+            <p className="rounded-xl border border-dashed border-slate-200 px-4 py-3 text-xs text-apptext-secondary">
+              No returns recorded for this order.
+            </p>
+          ) : (
+            orderReturns.map((r) => (
+              <div key={r.id} className="overflow-hidden rounded-xl border border-teal-200 bg-white">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-teal-100 bg-teal-50/60 px-3.5 py-2.5 text-xs">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Link href={`/returns/${r.id}`} onClick={onClose} className="font-mono font-semibold text-teal-900 hover:underline">
+                      {r.returnNumber}
+                    </Link>
+                    <Badge className={RETURN_SOURCE_META[r.source]?.badge ?? ""}>{RETURN_SOURCE_META[r.source]?.label ?? r.source}</Badge>
+                    <Badge className={RETURN_STATUS_META[r.status]?.badge ?? ""}>{RETURN_STATUS_META[r.status]?.label ?? r.status}</Badge>
+                  </div>
+                  <div className="flex items-center gap-3">
+                    <span className="font-semibold tabular-nums text-teal-900">{formatCurrency(r.totalValue)}</span>
+                    <Link href={`/returns/${r.id}`} onClick={onClose} className="font-medium text-brand-primary hover:underline">
+                      View return →
+                    </Link>
+                  </div>
+                </div>
+                <div className="space-y-2 p-3 text-xs">
+                  <ul className="divide-y divide-slate-100">
+                    {r.lines.map((l, idx) => (
+                      <li key={l.orderItemId ?? idx} className="flex flex-wrap items-center justify-between gap-2 py-1.5">
+                        <div>
+                          <span className="font-medium text-apptext-primary">{l.productName}</span>
+                          <span className="ml-1.5 text-apptext-secondary">· {RETURN_REASON_META[l.reason]?.label ?? l.reason}</span>
+                        </div>
+                        <div className="flex flex-wrap gap-2 tabular-nums text-apptext-secondary">
+                          <span>Returned: <strong className="text-apptext-primary">{l.quantity}</strong></span>
+                          {l.receivedQuantity !== undefined && <span>Received: <strong className="text-apptext-primary">{l.receivedQuantity}</strong></span>}
+                          {l.sellableQuantity !== undefined && <span className="text-emerald-700">Sellable: <strong>{l.sellableQuantity}</strong></span>}
+                          {l.damagedQuantity !== undefined && <span className="text-rose-600">Damaged: <strong>{l.damagedQuantity}</strong></span>}
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                  <div className="flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-apptext-secondary">
+                    <span>Created: {formatDateTime(r.createdAt)}</span>
+                    {r.receivedAt && <span>Received: {formatDateTime(r.receivedAt)}</span>}
+                    {r.inspectedAt && <span>Inspected: {formatDateTime(r.inspectedAt)}</span>}
+                    {r.shortageQuantity ? <span className="font-medium text-rose-600">Shortage: {r.shortageQuantity} pack(s)</span> : null}
+                  </div>
+                  {r.note && <p className="text-apptext-secondary">Note: {r.note}</p>}
+                </div>
+              </div>
+            ))
+          )}
+        </div>
+
+        {/* Order Timeline */}
+        {o.timeline && o.timeline.length > 0 && (
+          <div className="space-y-2">
+            <h3 className="text-sm font-semibold text-apptext-primary">Timeline</h3>
+            <ol className="space-y-1.5 rounded-xl border border-slate-200 bg-white p-3.5 text-xs">
+              {o.timeline.map((ev, idx) => (
+                <li key={`${ev.at}-${idx}`} className="flex flex-wrap items-baseline justify-between gap-2">
+                  <span>
+                    <strong className="font-medium text-apptext-primary">{ev.label}</strong>
+                    {ev.note && <span className="ml-1.5 text-apptext-secondary">— {ev.note}</span>}
+                    {ev.by && <span className="ml-1.5 text-slate-400">by {ev.by}</span>}
+                  </span>
+                  <span className="tabular-nums text-slate-400">{formatDateTime(ev.at)}</span>
+                </li>
+              ))}
+            </ol>
+          </div>
+        )}
       </div>
     </Modal>
   );

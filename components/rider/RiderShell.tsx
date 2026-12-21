@@ -5,19 +5,68 @@ import React, { createContext, useContext, useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { ArrowLeft, Banknote, Home, LayoutDashboard, PackageX, UserRound } from "lucide-react";
-import { DeliveryPersonnel } from "@/lib/types";
+import { DeliveryPersonnel, DeliveryRun, Order } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { useAppStore } from "@/lib/store/AppStore";
+import { useRiderMyRunQuery, useRiderReturnsQuery } from "@/lib/api/ordersApi";
 import { FullPageLoader } from "@/components/auth";
 import { RiderAvatar } from "@/components/delivery/shared";
 
-const RiderContext = createContext<DeliveryPersonnel | null>(null);
+export interface RiderStop {
+  stopSequence: number;
+  id: string;
+  orderNumber: string;
+  orderStatus: Order["orderStatus"];
+  paymentStatus: Order["paymentStatus"];
+  paymentMethod: string;
+  grandTotal: number;
+  paidAmount: number;
+  dueAmount: number;
+  customerName: string;
+  phone: string;
+  address: string;
+  landmark: string | null;
+  latitude: number | null;
+  longitude: number | null;
+  notes: string | null;
+  deliveryType: "STANDARD" | "EXPRESS" | "COLD_CHAIN";
+  deliveryChallanNumber: string | null;
+  deliveredAt: string | null;
+  items: Array<{
+    id: string;
+    productId: string;
+    productName: string;
+    packSizeName: string;
+    quantity: number;
+    unitPrice: number;
+    lineTotal: number;
+    deliveredQuantity?: number | null;
+    returnedQuantity?: number;
+  }>;
+}
+
+interface RiderContextValue {
+  rider: DeliveryPersonnel;
+  activeRun: DeliveryRun | null;
+  stops: RiderStop[];
+  stats: { delivered: number; partial: number; failed: number };
+  isAdminView: boolean;
+  refetchRun: () => void;
+}
+
+const RiderContext = createContext<RiderContextValue | null>(null);
 
 /** The rider whose panel is open (the signed-in rider, or the one an admin picked). */
 export function useRider(): DeliveryPersonnel {
-  const r = useContext(RiderContext);
-  if (!r) throw new Error("useRider must be used inside <RiderShell>");
-  return r;
+  const ctx = useContext(RiderContext);
+  if (!ctx) throw new Error("useRider must be used inside <RiderShell>");
+  return ctx.rider;
+}
+
+export function useRiderData(): RiderContextValue {
+  const ctx = useContext(RiderContext);
+  if (!ctx) throw new Error("useRiderData must be used inside <RiderShell>");
+  return ctx;
 }
 
 const NAV = [
@@ -30,12 +79,28 @@ const NAV = [
 export function RiderShell({ children }: { children: React.ReactNode }) {
   const router = useRouter();
   const pathname = usePathname();
-  const { hydrated, currentUser, can, riders, riderById, returns } = useAppStore();
-  const [viewAs, setViewAs] = useState<string>("rider-01");
+  const { hydrated, currentUser, can, riders } = useAppStore();
+  const [viewAs, setViewAs] = useState<string>("");
+
+  const isRiderAccount = Boolean(currentUser?.riderId);
+  const effectiveViewAs = isRiderAccount ? undefined : (viewAs || riders[0]?.id || undefined);
+
+  const myRunQ = useRiderMyRunQuery(effectiveViewAs, {
+    skip: !hydrated || !currentUser || !can("rider_app") || (!isRiderAccount && !effectiveViewAs),
+  });
+  const returnsQ = useRiderReturnsQuery(effectiveViewAs, {
+    skip: !hydrated || !currentUser || !can("rider_app") || (!isRiderAccount && !effectiveViewAs),
+  });
 
   useEffect(() => {
     if (hydrated && !currentUser) router.replace(`/login?next=${encodeURIComponent(pathname)}`);
   }, [hydrated, currentUser, pathname, router]);
+
+  useEffect(() => {
+    if (!isRiderAccount && !viewAs && riders.length > 0) {
+      setViewAs(riders[0].id);
+    }
+  }, [isRiderAccount, viewAs, riders]);
 
   if (!hydrated || !currentUser) return <FullPageLoader />;
 
@@ -50,18 +115,48 @@ export function RiderShell({ children }: { children: React.ReactNode }) {
     );
   }
 
-  // Until the rider screens read riders from the API, match the signed-in rider by id, then by phone.
-  const ownRider = currentUser.riderId
-    ? riderById[currentUser.riderId] ?? riders.find((r) => r.phone.replace(/\D/g, "").slice(-10) === currentUser.phone.replace(/\D/g, "").slice(-10))
-    : undefined;
-  const rider = ownRider ?? riderById[viewAs];
-  const isAdminView = !ownRider;
-  const custody = returns.filter((r) => r.riderId === rider?.id && r.status === "IN_TRANSIT").length;
+  if (!isRiderAccount && riders.length === 0) {
+    return (
+      <div className="flex min-h-dvh flex-col items-center justify-center gap-3 bg-surface p-6 text-center">
+        <p className="font-semibold text-apptext-primary">No riders found yet.</p>
+        <Link href="/riders" className="text-sm font-medium text-brand-primary underline">
+          Add a rider in Rider management
+        </Link>
+      </div>
+    );
+  }
 
-  if (!rider) return <FullPageLoader label="No rider profile linked to this account." />;
+  if (myRunQ.isLoading && !myRunQ.data) return <FullPageLoader label="Loading rider deliveries…" />;
+
+  const rider = myRunQ.data?.rider;
+  if (!rider) {
+    return (
+      <div className="flex min-h-dvh flex-col items-center justify-center gap-3 bg-surface p-6 text-center">
+        <p className="font-semibold text-apptext-primary">No rider profile linked to this account.</p>
+        <p className="text-sm text-apptext-secondary">Ask an admin to link your login under Rider management.</p>
+        <Link href="/login" className="text-sm font-medium text-brand-primary underline">
+          Back to sign in
+        </Link>
+      </div>
+    );
+  }
+
+  const isAdminView = !isRiderAccount;
+  const custody = (returnsQ.data ?? []).length;
+  const value: RiderContextValue = {
+    rider,
+    activeRun: myRunQ.data?.activeRun ?? null,
+    stops: myRunQ.data?.stops ?? [],
+    stats: myRunQ.data?.stats ?? { delivered: 0, partial: 0, failed: 0 },
+    isAdminView,
+    refetchRun: () => {
+      void myRunQ.refetch();
+      void returnsQ.refetch();
+    },
+  };
 
   return (
-    <RiderContext.Provider value={rider}>
+    <RiderContext.Provider value={value}>
       <div className="min-h-dvh bg-slate-100">
         <div className="mx-auto flex min-h-dvh max-w-md flex-col bg-surface shadow-xl">
           {isAdminView && (

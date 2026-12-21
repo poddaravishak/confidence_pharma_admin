@@ -207,6 +207,9 @@ export interface DeliveryPersonnel {
   name: string;
   employeeCode: string;
   phone: string;
+  email?: string | null;
+  userId?: string | null;
+  hasLogin?: boolean;
   vehicleType: 'MOTORBIKE' | 'VAN' | 'BICYCLE';
   vehiclePlateNo: string;
   currentAssignedOrdersCount: number;
@@ -788,7 +791,7 @@ export interface RiderSettlement {
   /** Packs of returned goods the rider should hand over. */
   goodsExpected: number;
   goodsReceived: number;
-  status: 'BALANCED' | 'SHORTAGE';
+  status: 'PENDING' | 'BALANCED' | 'SHORTAGE' | 'REJECTED';
   note?: string;
   settledBy: string;
   settledAt: string;

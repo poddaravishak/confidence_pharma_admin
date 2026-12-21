@@ -3,13 +3,20 @@
 import React, { Suspense, useMemo, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { AlertTriangle, Banknote, CheckCircle2, Info, Pencil, Phone, Plus, Smartphone, Trash2, Truck, Undo2, Users } from "lucide-react";
-import { DeliveryPersonnel } from "@/lib/types";
+import { AlertTriangle, Banknote, CheckCircle2, Clock, Info, KeyRound, Mail, Pencil, Phone, Plus, Smartphone, Trash2, Truck, Undo2, Users, XCircle } from "lucide-react";
+import { DeliveryPersonnel, RiderSettlement } from "@/lib/types";
 import { cn, formatCurrency } from "@/lib/utils";
 import { formatDateTime } from "@/lib/inventory";
 import { RETURN_REASON_META, RETURN_SOURCE_META } from "@/lib/orders";
 import { useAppStore } from "@/lib/store/AppStore";
-import { useCreateRiderMutation, useDeleteRiderMutation, useUpdateRiderMutation } from "@/lib/api/ordersApi";
+import {
+  useCreateRiderMutation,
+  useDeleteRiderMutation,
+  useReceiveSettlementMutation,
+  useRejectSettlementMutation,
+  useResetRiderPasswordMutation,
+  useUpdateRiderMutation,
+} from "@/lib/api/ordersApi";
 import { apiErrorMessage } from "@/lib/api/types";
 import { Badge, btn, Card, CardHeader, EmptyState, Field, inputClass, Modal, PageHeader, StatCard, Tabs } from "@/components/ui";
 import { FormSelect } from "@/components/ui/select";
@@ -17,13 +24,7 @@ import { RIDER_STATUS, RiderAvatar, RUN_STATUS_META, VEHICLE_LABEL } from "@/com
 import { SettlementModal } from "@/components/delivery/SettlementModal";
 import { Pagination, usePagination } from "@/components/ui/pagination";
 
-/**
- * Rider management: everything about the riders themselves, moved out of the
- * Delivery board. Same data and the same actions as before (roster, end-of-day
- * cash and goods settlement, returned goods still with riders).
- */
 type Tab = "riders" | "settlement" | "custody";
-
 const TABS: Tab[] = ["riders", "settlement", "custody"];
 
 export default function RidersPage() {
@@ -34,7 +35,6 @@ export default function RidersPage() {
   );
 }
 
-/** Remount when ?tab= changes (e.g. from a notification link). */
 function RidersFromUrl() {
   const raw = useSearchParams().get("tab") as Tab | null;
   const tab = raw && TABS.includes(raw) ? raw : "riders";
@@ -49,6 +49,7 @@ function RiderManagement({ initialTab }: { initialTab: Tab }) {
   const custody = returns.filter((r) => r.status === "IN_TRANSIT");
   const custodyPacks = custody.reduce((s, r) => s + r.lines.reduce((n, l) => n + l.quantity, 0), 0);
   const cashWithRiders = riders.reduce((s, r) => s + r.cashInHand, 0);
+  const pendingHandovers = settlements.filter((s) => s.status === "PENDING");
   const toSettle = riders.filter((r) => r.cashInHand > 0 || custody.some((c) => c.riderId === r.id));
   const shortages = settlements.filter((s) => s.status === "SHORTAGE").length;
   const canCreate = can("delivery", "create");
@@ -57,7 +58,7 @@ function RiderManagement({ initialTab }: { initialTab: Tab }) {
     <div className="space-y-5">
       <PageHeader
         title="Rider management"
-        description="Your riders, the cash and returned goods they are carrying, and end-of-day settlement."
+        description="Your riders, their login credentials, deliveries, cash handovers, and end-of-day settlements."
         actions={
           <>
             {canCreate && (
@@ -74,7 +75,15 @@ function RiderManagement({ initialTab }: { initialTab: Tab }) {
 
       <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
         <StatCard label="Riders on road" value={riders.filter((r) => r.status === "ON_DELIVERY").length} hint={`of ${riders.length} riders`} icon={Truck} tone="slate" onClick={() => setTab("riders")} active={tab === "riders"} />
-        <StatCard label="Cash with riders" value={formatCurrency(cashWithRiders)} hint={`${toSettle.length} rider(s) to settle`} icon={Banknote} tone="green" onClick={() => setTab("settlement")} active={tab === "settlement"} />
+        <StatCard
+          label="Cash with riders"
+          value={formatCurrency(cashWithRiders)}
+          hint={pendingHandovers.length > 0 ? `${pendingHandovers.length} handover(s) waiting` : `${toSettle.length} rider(s) to settle`}
+          icon={Banknote}
+          tone={pendingHandovers.length > 0 ? "amber" : "green"}
+          onClick={() => setTab("settlement")}
+          active={tab === "settlement"}
+        />
         <StatCard label="Packs with riders" value={custodyPacks} hint={`${custody.length} return(s) in transit`} icon={Undo2} tone="amber" onClick={() => setTab("custody")} active={tab === "custody"} />
         <StatCard label="Settlement shortages" value={shortages} hint="All time" icon={AlertTriangle} tone="rose" onClick={() => setTab("settlement")} />
       </div>
@@ -85,7 +94,7 @@ function RiderManagement({ initialTab }: { initialTab: Tab }) {
         label="Rider sections"
         tabs={[
           { id: "riders", label: "Riders", count: riders.length, icon: Users },
-          { id: "settlement", label: "Cash & settlement", count: toSettle.length, icon: Banknote },
+          { id: "settlement", label: "Cash & settlement", count: pendingHandovers.length || toSettle.length, icon: Banknote },
           { id: "custody", label: "Goods with riders", count: custody.length, icon: Undo2 },
         ]}
       />
@@ -166,26 +175,89 @@ function CustodyTab() {
 }
 
 /* ------------------------------------------------------------------ */
-/* Settlement                                                          */
+/* Settlement & Pending rider handovers                                */
 /* ------------------------------------------------------------------ */
 
 function SettlementTab({ toSettle }: { toSettle: DeliveryPersonnel[] }) {
-  const { returns, settlements, riderById, runs } = useAppStore();
+  const { returns, settlements, riderById, runs, can, notify } = useAppStore();
   const [settleFor, setSettleFor] = useState<DeliveryPersonnel | null>(null);
+  const [receiving, setReceiving] = useState<RiderSettlement | null>(null);
+  const [rejectHandover, { isLoading: rejecting }] = useRejectSettlementMutation();
+  const canApprove = can("delivery", "approve");
+
+  const pendingHandovers = settlements.filter((s) => s.status === "PENDING");
   const historyPager = usePagination(settlements, { itemLabel: "settlements" });
+
+  const handleReject = async (s: RiderSettlement) => {
+    if (!window.confirm(`Reject handover ${s.settlementNumber} (${formatCurrency(s.cashReceived)})?`)) return;
+    try {
+      await rejectHandover({ id: s.id, note: "Rejected by admin" }).unwrap();
+      notify(`Handover ${s.settlementNumber} rejected.`);
+    } catch (err) {
+      notify(apiErrorMessage(err, "Could not reject handover."), "warning");
+    }
+  };
 
   return (
     <div className="space-y-5">
       <div className="flex gap-3 rounded-xl border border-brand-blue/20 bg-brand-light/40 p-4 text-sm text-apptext-primary">
         <Info className="mt-0.5 size-5 shrink-0 text-brand-blue" aria-hidden />
         <p className="text-pretty">
-          At the end of the run the rider hands over <strong>cash</strong> and any <strong>returned goods</strong>. Both are counted
-          against what was recorded at the door. Any mismatch is saved as a shortage against the rider.
+          Riders can log cash they hand over from the Rider App. Confirm receipt below to deduct it from their <strong>cash in hand</strong>, or use <strong>Settle now</strong> directly.
         </p>
       </div>
 
+      {/* Pending rider handovers */}
+      {pendingHandovers.length > 0 && (
+        <Card className="border-amber-200">
+          <CardHeader
+            title={`Pending rider handovers (${pendingHandovers.length})`}
+            description="Submitted by riders — count the cash and confirm to receive."
+          />
+          <ul className="divide-y divide-amber-100">
+            {pendingHandovers.map((s) => {
+              const rider = riderById[s.riderId];
+              return (
+                <li key={s.id} className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5">
+                  <div className="flex min-w-0 items-center gap-3">
+                    <RiderAvatar name={rider?.name ?? "?"} />
+                    <div className="min-w-0">
+                      <p className="font-semibold text-apptext-primary">{rider?.name ?? "Rider"}</p>
+                      <p className="text-xs text-apptext-secondary">
+                        <span className="font-mono">{s.settlementNumber}</span> · {formatDateTime(s.settledAt)}
+                        {s.note && ` · ${s.note}`}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-3">
+                    <div className="text-right">
+                      <p className="text-base font-bold tabular-nums text-amber-800">{formatCurrency(s.cashReceived)}</p>
+                      <p className="text-[11px] text-apptext-secondary">of {formatCurrency(s.cashExpected)}</p>
+                    </div>
+                    {canApprove && (
+                      <div className="flex items-center gap-1.5">
+                        <button onClick={() => setReceiving(s)} className={btn.success}>
+                          <CheckCircle2 className="size-4" aria-hidden /> Receive cash
+                        </button>
+                        <button
+                          onClick={() => void handleReject(s)}
+                          disabled={rejecting}
+                          className={cn(btn.secondary, "text-rose-600 hover:bg-rose-50")}
+                        >
+                          <XCircle className="size-4" aria-hidden /> Reject
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        </Card>
+      )}
+
       <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
-        {toSettle.length === 0 && (
+        {toSettle.length === 0 && pendingHandovers.length === 0 && (
           <Card className="md:col-span-2 xl:col-span-3">
             <EmptyState icon={CheckCircle2} title="Everyone is settled" description="No rider is holding cash or returned goods." />
           </Card>
@@ -223,18 +295,18 @@ function SettlementTab({ toSettle }: { toSettle: DeliveryPersonnel[] }) {
       </div>
 
       <Card>
-        <CardHeader title="Settlement history" />
+        <CardHeader title="Settlement & handover log" />
         <div className="overflow-x-auto">
           <table className="w-full min-w-[720px] text-left text-sm">
             <thead className="border-b border-slate-100 bg-surface text-xs text-apptext-secondary">
               <tr>
-                <th className="px-5 py-2.5 font-medium">Settlement</th>
+                <th className="px-5 py-2.5 font-medium">Reference</th>
                 <th className="px-3 py-2.5 font-medium">Rider</th>
-                <th className="px-3 py-2.5 text-right font-medium">Cash expected</th>
-                <th className="px-3 py-2.5 text-right font-medium">Cash received</th>
+                <th className="px-3 py-2.5 text-right font-medium">Expected</th>
+                <th className="px-3 py-2.5 text-right font-medium">Amount</th>
                 <th className="px-3 py-2.5 text-right font-medium">Goods</th>
                 <th className="px-3 py-2.5 font-medium">Status</th>
-                <th className="px-5 py-2.5 font-medium">By</th>
+                <th className="px-5 py-2.5 font-medium">Note</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
@@ -244,19 +316,28 @@ function SettlementTab({ toSettle }: { toSettle: DeliveryPersonnel[] }) {
                     <p className="font-mono text-sm text-apptext-primary">{s.settlementNumber}</p>
                     <p className="text-xs text-apptext-secondary">{formatDateTime(s.settledAt)}</p>
                   </td>
-                  <td className="px-3 py-3">{riderById[s.riderId]?.name}</td>
+                  <td className="px-3 py-3">{riderById[s.riderId]?.name ?? "—"}</td>
                   <td className="px-3 py-3 text-right tabular-nums">{formatCurrency(s.cashExpected)}</td>
-                  <td className={cn("px-3 py-3 text-right font-semibold tabular-nums", s.cashReceived < s.cashExpected && "text-rose-600")}>{formatCurrency(s.cashReceived)}</td>
+                  <td className={cn("px-3 py-3 text-right font-semibold tabular-nums", s.status === "SHORTAGE" && "text-rose-600")}>{formatCurrency(s.cashReceived)}</td>
                   <td className={cn("px-3 py-3 text-right tabular-nums", s.goodsReceived < s.goodsExpected && "text-rose-600")}>
                     {s.goodsReceived} / {s.goodsExpected}
                   </td>
                   <td className="px-3 py-3">
-                    <Badge className={s.status === "BALANCED" ? "border-emerald-200 bg-emerald-50 text-emerald-700" : "border-rose-200 bg-rose-50 text-rose-700"}>
-                      {s.status === "BALANCED" ? "Balanced" : "Shortage"}
+                    <Badge
+                      className={cn(
+                        s.status === "BALANCED" && "border-emerald-200 bg-emerald-50 text-emerald-700",
+                        s.status === "PENDING" && "border-amber-200 bg-amber-50 text-amber-800",
+                        s.status === "SHORTAGE" && "border-rose-200 bg-rose-50 text-rose-700",
+                        s.status === "REJECTED" && "border-slate-200 bg-slate-100 text-slate-600"
+                      )}
+                    >
+                      {s.status === "BALANCED" && "Balanced"}
+                      {s.status === "PENDING" && <><Clock className="size-3" aria-hidden /> Pending</>}
+                      {s.status === "SHORTAGE" && "Shortage"}
+                      {s.status === "REJECTED" && "Rejected"}
                     </Badge>
-                    {s.note && <p className="mt-1 max-w-xs text-xs text-apptext-secondary">{s.note}</p>}
                   </td>
-                  <td className="px-5 py-3 text-xs text-apptext-secondary">{s.settledBy}</td>
+                  <td className="px-5 py-3 text-xs text-apptext-secondary">{s.note || "—"}</td>
                 </tr>
               ))}
             </tbody>
@@ -266,7 +347,74 @@ function SettlementTab({ toSettle }: { toSettle: DeliveryPersonnel[] }) {
       </Card>
 
       {settleFor && <SettlementModal rider={settleFor} onClose={() => setSettleFor(null)} />}
+      {receiving && <ReceiveHandoverModal handover={receiving} riderName={riderById[receiving.riderId]?.name ?? "Rider"} onClose={() => setReceiving(null)} />}
     </div>
+  );
+}
+
+function ReceiveHandoverModal({ handover, riderName, onClose }: { handover: RiderSettlement; riderName: string; onClose: () => void }) {
+  const { notify } = useAppStore();
+  const [receiveSettlement, { isLoading: saving }] = useReceiveSettlementMutation();
+  const [cashReceived, setCashReceived] = useState(String(handover.cashReceived));
+  const [note, setNote] = useState(handover.note ?? "");
+  const [error, setError] = useState<string | null>(null);
+
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    const amount = Number(cashReceived);
+    if (!(amount >= 0)) return setError("Enter a valid received amount.");
+    try {
+      await receiveSettlement({ id: handover.id, cashReceived: amount, note: note.trim() || undefined }).unwrap();
+      notify(`Received ${formatCurrency(amount)} from ${riderName}.`);
+      onClose();
+    } catch (err) {
+      setError(apiErrorMessage(err, "Could not confirm receipt."));
+    }
+  };
+
+  return (
+    <Modal
+      size="md"
+      title="Confirm cash received"
+      subtitle={`${handover.settlementNumber} · ${riderName}`}
+      onClose={onClose}
+      footer={
+        <>
+          <button type="button" onClick={onClose} className={btn.secondary}>Cancel</button>
+          <button type="submit" form="receive-handover-form" disabled={saving} className={btn.success}>
+            {saving ? "Saving…" : "Confirm received"}
+          </button>
+        </>
+      }
+    >
+      <form id="receive-handover-form" onSubmit={(e) => void submit(e)} className="space-y-4">
+        <div className="rounded-lg bg-surface px-3.5 py-2.5 text-sm">
+          <p className="text-apptext-secondary">
+            Rider logged: <strong className="tabular-nums text-apptext-primary">{formatCurrency(handover.cashReceived)}</strong> · Expected cash in hand:{" "}
+            <strong className="tabular-nums text-apptext-primary">{formatCurrency(handover.cashExpected)}</strong>
+          </p>
+        </div>
+        <Field label="Actual cash received (৳)">
+          {(id) => (
+            <input
+              id={id}
+              type="number"
+              min={0}
+              step="0.01"
+              required
+              className={cn(inputClass, "tabular-nums")}
+              value={cashReceived}
+              onChange={(e) => setCashReceived(e.target.value)}
+            />
+          )}
+        </Field>
+        <Field label="Note" hint="Optional">
+          {(id) => <input id={id} className={inputClass} value={note} onChange={(e) => setNote(e.target.value)} placeholder="Counted & received" />}
+        </Field>
+        {error && <p className="rounded-lg bg-rose-50 px-3 py-2 text-sm text-rose-700">{error}</p>}
+      </form>
+    </Modal>
   );
 }
 
@@ -277,6 +425,7 @@ function SettlementTab({ toSettle }: { toSettle: DeliveryPersonnel[] }) {
 function RidersTab({ onAdd }: { onAdd: () => void }) {
   const { riders, orders, returns, settlements, can, notify } = useAppStore();
   const [editing, setEditing] = useState<DeliveryPersonnel | null>(null);
+  const [resetFor, setResetFor] = useState<DeliveryPersonnel | null>(null);
   const [deleting, setDeleting] = useState<DeliveryPersonnel | null>(null);
   const [deleteRiderMut, { isLoading: deletingBusy }] = useDeleteRiderMutation();
 
@@ -317,7 +466,7 @@ function RidersTab({ onAdd }: { onAdd: () => void }) {
         <EmptyState
           icon={Users}
           title="No riders yet"
-          description="Add your delivery riders to assign runs, track cash in hand, and run end-of-day settlements."
+          description="Add your delivery riders with email & password login to assign runs and track cash handovers."
           action={
             canCreate && (
               <button onClick={onAdd} className={btn.primary}>
@@ -353,6 +502,14 @@ function RidersTab({ onAdd }: { onAdd: () => void }) {
               <p className="truncate px-4 pb-1 text-xs text-apptext-secondary">
                 {VEHICLE_LABEL[r.vehicleType]} · <span className="font-mono">{r.vehiclePlateNo}</span>
               </p>
+              <p className="flex items-center gap-1.5 truncate px-4 pb-1 text-xs text-apptext-secondary">
+                <Mail className="size-3.5 shrink-0 text-slate-400" aria-hidden />
+                {r.email ? (
+                  <span className="truncate font-mono text-apptext-primary">{r.email}</span>
+                ) : (
+                  <span className="text-amber-700">No login account</span>
+                )}
+              </p>
               <dl className="mt-2 grid grid-cols-3 gap-px border-y border-slate-100 bg-slate-100 text-center">
                 {[
                   ["Delivered", s.delivered, "text-emerald-700"],
@@ -379,10 +536,21 @@ function RidersTab({ onAdd }: { onAdd: () => void }) {
                   <span className={cn("font-semibold tabular-nums", s.shortages > 0 && "text-rose-600")}>{s.shortages}</span>
                 </p>
               </div>
-              <div className="flex items-center gap-2 border-t border-slate-100 p-3">
-                <a href={`tel:${r.phone}`} className={cn(btn.secondary, "flex-1 truncate")}>
+              <div className="flex items-center gap-1.5 border-t border-slate-100 p-3">
+                <a href={`tel:${r.phone}`} className={cn(btn.secondary, "flex-1 truncate px-2")}>
                   <Phone className="size-4 shrink-0 text-brand-blue" aria-hidden /> <span className="truncate">{r.phone}</span>
                 </a>
+                {canEdit && (
+                  <button
+                    type="button"
+                    onClick={() => setResetFor(r)}
+                    className={cn(btn.secondary, "px-2.5 text-amber-700 hover:bg-amber-50")}
+                    aria-label={`Reset password for ${r.name}`}
+                    title={r.hasLogin ? "Reset password" : "Create login & password"}
+                  >
+                    <KeyRound className="size-4" aria-hidden />
+                  </button>
+                )}
                 {canEdit && (
                   <button
                     type="button"
@@ -398,7 +566,7 @@ function RidersTab({ onAdd }: { onAdd: () => void }) {
                   <button
                     type="button"
                     onClick={() => setDeleting(r)}
-                    className={cn(btn.secondary, "px-2.5 text-rose-600 hover:bg-rose-50 hover:border-rose-200")}
+                    className={cn(btn.secondary, "px-2.5 text-rose-600 hover:border-rose-200 hover:bg-rose-50")}
                     aria-label={`Delete ${r.name}`}
                     title="Delete rider"
                   >
@@ -412,6 +580,7 @@ function RidersTab({ onAdd }: { onAdd: () => void }) {
       </div>
 
       {editing && <RiderFormModal rider={editing} onClose={() => setEditing(null)} />}
+      {resetFor && <ResetPasswordModal rider={resetFor} onClose={() => setResetFor(null)} />}
       {deleting && (
         <Modal
           size="md"
@@ -436,6 +605,76 @@ function RidersTab({ onAdd }: { onAdd: () => void }) {
   );
 }
 
+function ResetPasswordModal({ rider, onClose }: { rider: DeliveryPersonnel; onClose: () => void }) {
+  const { notify } = useAppStore();
+  const [resetPassword, { isLoading: saving }] = useResetRiderPasswordMutation();
+  const [email, setEmail] = useState(rider.email ?? "");
+  const [password, setPassword] = useState("");
+  const [error, setError] = useState<string | null>(null);
+
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    if (!rider.hasLogin && !email.trim()) return setError("Email is required to create login.");
+    if (password.trim().length < 6) return setError("Password must be at least 6 characters.");
+    try {
+      await resetPassword({ id: rider.id, email: email.trim() || undefined, password: password.trim() }).unwrap();
+      notify(`Login password updated for ${rider.name}.`);
+      onClose();
+    } catch (err) {
+      setError(apiErrorMessage(err, "Could not update password."));
+    }
+  };
+
+  return (
+    <Modal
+      size="md"
+      title={rider.hasLogin ? "Reset rider password" : "Create rider login"}
+      subtitle={`${rider.name} · logs into the same /login page`}
+      onClose={onClose}
+      footer={
+        <>
+          <button type="button" onClick={onClose} className={btn.secondary}>Cancel</button>
+          <button type="submit" form="rider-pw-form" disabled={saving} className={btn.primary}>
+            {saving ? "Saving…" : rider.hasLogin ? "Update password" : "Create login"}
+          </button>
+        </>
+      }
+    >
+      <form id="rider-pw-form" onSubmit={(e) => void submit(e)} className="space-y-4">
+        <Field label="Login email">
+          {(id) => (
+            <input
+              id={id}
+              type="email"
+              required={!rider.hasLogin}
+              className={inputClass}
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              placeholder="rider@confidencepharma.com.bd"
+            />
+          )}
+        </Field>
+        <Field label={rider.hasLogin ? "New password" : "Password"} hint="Minimum 6 characters">
+          {(id) => (
+            <input
+              id={id}
+              type="password"
+              required
+              minLength={6}
+              className={inputClass}
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              placeholder="Enter new password"
+            />
+          )}
+        </Field>
+        {error && <p className="rounded-lg bg-rose-50 px-3 py-2 text-sm text-rose-700">{error}</p>}
+      </form>
+    </Modal>
+  );
+}
+
 function RiderFormModal({ rider, onClose }: { rider?: DeliveryPersonnel; onClose: () => void }) {
   const { notify } = useAppStore();
   const [createRider, { isLoading: creating }] = useCreateRiderMutation();
@@ -447,6 +686,8 @@ function RiderFormModal({ rider, onClose }: { rider?: DeliveryPersonnel; onClose
   const [vehicleType, setVehicleType] = useState<DeliveryPersonnel["vehicleType"]>(rider?.vehicleType ?? "MOTORBIKE");
   const [vehiclePlateNo, setVehiclePlateNo] = useState(rider?.vehiclePlateNo ?? "");
   const [status, setStatus] = useState<DeliveryPersonnel["status"]>(rider?.status ?? "AVAILABLE");
+  const [email, setEmail] = useState(rider?.email ?? "");
+  const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
 
   const busy = creating || updating;
@@ -457,6 +698,10 @@ function RiderFormModal({ rider, onClose }: { rider?: DeliveryPersonnel; onClose
     if (!name.trim()) return setError("Rider name is required.");
     if (!phone.trim() || phone.trim().length < 6) return setError("Enter a valid phone number.");
     if (!vehiclePlateNo.trim()) return setError("Vehicle plate number is required.");
+    if (password && password.length < 6) return setError("Password must be at least 6 characters.");
+    if (!rider && ((email.trim() && !password) || (!email.trim() && password))) {
+      return setError("Provide both email and password to create a login account.");
+    }
 
     const body = {
       name: name.trim(),
@@ -465,6 +710,8 @@ function RiderFormModal({ rider, onClose }: { rider?: DeliveryPersonnel; onClose
       vehicleType,
       vehiclePlateNo: vehiclePlateNo.trim(),
       status,
+      ...(email.trim() ? { email: email.trim().toLowerCase() } : {}),
+      ...(password ? { password } : {}),
     };
 
     try {
@@ -473,7 +720,7 @@ function RiderFormModal({ rider, onClose }: { rider?: DeliveryPersonnel; onClose
         notify(`${name.trim()} updated.`);
       } else {
         await createRider(body).unwrap();
-        notify(`${name.trim()} added.`);
+        notify(email.trim() ? `${name.trim()} added with login account.` : `${name.trim()} added.`);
       }
       onClose();
     } catch (err) {
@@ -485,7 +732,7 @@ function RiderFormModal({ rider, onClose }: { rider?: DeliveryPersonnel; onClose
     <Modal
       size="md"
       title={rider ? "Edit rider" : "Add rider"}
-      subtitle={rider ? `Updating ${rider.name}` : "Create a new delivery rider profile."}
+      subtitle={rider ? `Updating ${rider.name}` : "Create a delivery rider profile and optional login credentials."}
       onClose={onClose}
       footer={
         <>
@@ -534,6 +781,22 @@ function RiderFormModal({ rider, onClose }: { rider?: DeliveryPersonnel; onClose
             {(id) => <input id={id} required className={inputClass} value={vehiclePlateNo} onChange={(e) => setVehiclePlateNo(e.target.value)} placeholder="Dhaka Metro-Ha 45-8891" />}
           </Field>
         </div>
+
+        <div className="rounded-xl border border-slate-200 bg-surface/60 p-3.5 space-y-3">
+          <p className="flex items-center gap-1.5 text-xs font-semibold text-apptext-primary">
+            <KeyRound className="size-3.5 text-brand-primary" aria-hidden />
+            Rider login account (same /login screen)
+          </p>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <Field label="Login email" hint="Optional on create">
+              {(id) => <input id={id} type="email" className={inputClass} value={email} onChange={(e) => setEmail(e.target.value)} placeholder="rider@company.com" />}
+            </Field>
+            <Field label={rider?.hasLogin ? "New password (optional)" : "Password"} hint="Min 6 characters">
+              {(id) => <input id={id} type="password" minLength={6} className={inputClass} value={password} onChange={(e) => setPassword(e.target.value)} placeholder={rider?.hasLogin ? "Leave blank to keep" : "••••••"} />}
+            </Field>
+          </div>
+        </div>
+
         {error && <p className="rounded-lg bg-rose-50 px-3 py-2 text-sm text-rose-700">{error}</p>}
       </form>
     </Modal>
